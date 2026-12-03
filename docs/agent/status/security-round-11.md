@@ -2,7 +2,7 @@
 type: status
 status: active
 created: 2026-11-02
-updated: 2026-11-02
+updated: 2026-12-03
 author: claude-session-2026-11-02
 branch: security-round-11
 agent: none between sessions
@@ -10,7 +10,7 @@ tags: [security, dependabot, pnpm, audit]
 importance: standard
 ---
 
-# Security round 11 is on `security-round-11`: hono node-server 2.1.6, glob 14, minimatch 11; draft PR #150
+# Security round 11 is on `security-round-11`, extended 2026-12-03 (next, hono, cross-spawn, ws, glob, minimatch); draft PR #150
 
 ## Scope
 
@@ -32,6 +32,15 @@ Three fix commits, each verified on its own (`turbo typecheck test build` 39/39;
 lint unchanged at 18 warnings, 0 errors). Round 10's `sha-12b2635` was deployed at the start of
 this round (infra deploy run 41583754595). Draft PR #150 opened 2026-11-02; the owner marks it ready
 (that starts the public review job) and merges. After merge: audit on the merge SHA, then build-images and deploy, as for round 10.
+
+## Extended 2026-12-03
+
+The draft sat for a month and the audit on its head grew to 18 findings, so three more commits
+went onto the same branch: next 16.4.6; hono 4.13.23, cross-spawn 7.1.2 and ws 8.23.1 (lockfile
+only); glob 14.0.7 and minimatch 11.0.10 (override floors). `pnpm audit` on the head reports no
+known vulnerabilities, the old minimatch 3 residual included. Verified on the final tree; the
+strategy note's 2026-12-03 section has the details. Still a draft: the owner marks it ready and
+merges, then audit on the merge SHA, build-images and deploy.
 
 ## Done when
 

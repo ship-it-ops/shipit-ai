@@ -2,7 +2,7 @@
 type: decision
 status: active
 created: 2026-05-24
-updated: 2026-11-02
+updated: 2026-12-03
 author: claude-opus-4-7
 tags: [security, dependabot, pnpm, supply-chain]
 importance: core
@@ -711,6 +711,52 @@ minimatch chain from the api-server image outright: google-gax 6 no longer depen
 the 7.0.0 changelog's only breaking change is Node ≥ 22, which every image and CI job already
 runs. It is a major on the boot-time GSM path with no live test short of a deploy, so it is the
 owner's call; taking it retires the `glob@10` override.
+
+## Update 2026-12-03 — round 11 extended on the same branch, a month later
+
+PR #150 sat as a draft for a month. By 12-02 the audit on its head had gone from the one
+residual to 18 findings (1 critical, 2 high, 14 moderate, 1 low), so the new fixes were folded
+into the branch instead of merging it stale and opening a round 12. Dependabot had alerts for
+next, hono and @hono/node-server only; cross-spawn, ws, glob and minimatch came from the audit.
+
+| Package     | Was     | Now     | Advisories                                                   | How                                                                  |
+| ----------- | ------- | ------- | ------------------------------------------------------------ | -------------------------------------------------------------------- |
+| next        | 16.4.1  | 16.4.6  | seven moderates, all patched in 16.4.5                       | direct bump in web-ui (`^16.4.6`)                                    |
+| hono        | 4.13.13 | 4.13.23 | four moderates and a low, patched in 4.13.16                 | lockfile only, inside the MCP SDK's range                            |
+| cross-spawn | 7.0.6   | 7.1.2   | GHSA-ghv9-86vm-4v8m — critical, Windows batch-file spawning  | lockfile only, inside `^7`                                           |
+| ws          | 8.21.0  | 8.23.1  | GHSA-37g9-w4hg-h9qr — high                                   | lockfile only, inside @kubernetes/client-node's range                |
+| glob        | 14.0.3  | 14.0.7  | GHSA-qxr8-q827-836c — moderate                               | `glob@10` floor raised to `^14.0.6`                                  |
+| minimatch   | 11.0.4  | 11.0.10 | GHSA-cf2h-pxjq-68xw (high) and two moderates, patched 11.0.8 | `minimatch@10` floor raised to `^11.0.8`; `minimatch@11` floor added |
+
+- **next 16.4.6, not 16.5.0.** 16.5.0 was published the day of the fix; 16.4.6 was three weeks
+  old. `eslint-config-next` was left at its locked version.
+- **In-range transitives without a standing override.** For hono, cross-spawn and ws: add an
+  exact override, `pnpm install --lockfile-only`, remove the override, `--lockfile-only` again.
+  The lockfile keeps the pinned versions because they satisfy the requesters' ranges, nothing
+  else moves (rolldown included), and the override list does not grow. This replaces
+  `pnpm update` for this case.
+- **cross-spawn 7.1.x was three releases in one day** on a package that spawns processes, so the
+  7.0.6 and 7.1.2 tarballs were diffed before pinning: same publisher, same three dependencies,
+  no install scripts, and the code change is confined to Windows `cmd.exe` escaping in
+  `lib/parse.js` and `lib/util/escape.js`. Nothing here runs it on Windows; fixed anyway.
+- **`--config.minimumReleaseAge` is too slow to use casually.** One `--lockfile-only` run with
+  it re-fetched full metadata for the whole tree (and sat through registry timeouts). Check
+  publish dates with `npm view <pkg> time` and pin instead.
+- **The minimatch 3.1.5 residual is gone from the audit.** `pnpm audit` no longer reports it
+  (the advisory's range no longer covers 3.x), so "audit clean" means zero again.
+- No new package has an install script. minimatch 11.0.10 brings
+  `@isaacs/nonrecursive-glob-match` 1.0.3 → 1.1.0.
+
+Verification, on the final tree only (the three commits were not verified one by one this time):
+`pnpm install --frozen-lockfile` · `pnpm audit` → no known vulnerabilities · `turbo typecheck
+test build --force` 39/39 · `turbo lint --force` 0 errors, the same 18 warnings · `format:check`
+clean. The first unforced turbo run failed `web-ui#typecheck` while `web-ui#build` ran beside
+it; the error text was not captured, `tsc --noEmit` alone passed, and two further full runs
+(one forced) passed, so it is recorded as an unexplained one-off, not a known cause.
+Integration suites: CI only, as before.
+
+Still advised and not applied: Dependabot #146 (secret-manager 7) would retire the glob and
+minimatch overrides; #148 (@kubernetes/client-node 2) was not checked against the ws path.
 
 ## Related
 
