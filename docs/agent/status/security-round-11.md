@@ -42,6 +42,13 @@ known vulnerabilities, the old minimatch 3 residual included. Verified on the fi
 strategy note's 2026-12-03 section has the details. Still a draft: the owner marks it ready and
 merges, then audit on the merge SHA, build-images and deploy.
 
+CI on the extended head first failed Integration on `manual-edit.integration.test.ts` test 7,
+unrelated to the dependencies: it used the fixed date `2026-12-01` as "newer than now" and so
+began failing on that date on every branch. Fixed on this branch with a relative timestamp
+(`0ad9696`). Marked ready 2026-12-03. Marking a draft ready does not start the review job
+(`ci.yml` has no `ready_for_review` trigger and a re-run keeps the draft payload); it needs a
+push after the PR is ready.
+
 ## Done when
 
 PR #150 merged: `gh pr view 150 --json state -q .state` prints `MERGED` (the branch is
