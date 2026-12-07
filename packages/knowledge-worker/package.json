@@ -21,7 +21,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@ai-sdk/google-vertex": "^5.0.101",
+    "@ai-sdk/google-vertex": "^5.0.154",
     "@shipit-ai/agents": "workspace:*",
     "@shipit-ai/knowledge": "workspace:*",
     "@shipit-ai/shared": "workspace:*",
