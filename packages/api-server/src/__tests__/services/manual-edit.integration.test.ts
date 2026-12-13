@@ -426,7 +426,9 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       value: '5',
       source: 'github',
       source_id: 'github://itest/resync',
-      ingested_at: '2026-12-01T00:00:00.000Z', // newer than the manual claim
+      // Newer than the manual claim, which is stamped with the current time. A fixed
+      // date here stops being newer once the calendar passes it.
+      ingested_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       confidence: 0.9,
       evidence: null,
     };
