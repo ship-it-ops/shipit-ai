@@ -7,6 +7,10 @@
 
 - [ai-agents-platform-handoff](status/ai-agents-platform-handoff.md) — Handoff: AI agents — the Milestone 1 UI is built on `agents-ui`, reviewed and fixed; next is its pull request, then Milestone 2
 
+## Instructions
+
+- [integrate-through-pull-requests](instructions/integrate-through-pull-requests.md) — Integrate a branch into main only through a pull request: never merge into main locally; the pull request runs its checks and is merged from there.
+
 ## Plans
 
 - [admin-portal-settings](plans/admin-portal-settings.md) — Admin Portal Settings hub _(completed)_
