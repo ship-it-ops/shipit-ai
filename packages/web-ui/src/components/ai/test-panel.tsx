@@ -1,0 +1,50 @@
+'use client';
+
+// The editor's right-hand panel: a chat with the agent's saved draft. Draft
+// runs are part of editing, so the panel is for people who may write agents.
+import { Card } from '@ship-it-ui/ui';
+import type { Agent } from '@/lib/agents-api';
+import { hasCapability, useCurrentUser } from '@/lib/current-user';
+import { useAiStatus } from '@/lib/hooks/use-agents';
+import { AgentChat } from './agent-chat';
+
+export function TestPanel({ agent }: { agent: Agent }) {
+  const user = useCurrentUser();
+  const status = useAiStatus();
+  if (!hasCapability(user, 'agents:write') || !hasCapability(user, 'agents:run')) return null;
+  const missing =
+    status.data && !status.data.available ? status.data.checks.filter((c) => !c.ok) : [];
+
+  return (
+    <Card title="Test">
+      <div className="flex flex-col gap-4">
+        <p className="text-text-muted m-0 text-[12px]">
+          Runs the saved draft, not the published version. Save to test your latest changes.
+        </p>
+        {!agent.enabled ? (
+          <p className="text-text-muted m-0 text-[13px]">
+            This agent is off. Turn it on to test it.
+          </p>
+        ) : missing.length > 0 ? (
+          <div className="flex flex-col gap-1 text-[13px]">
+            <p className="text-text m-0 font-medium">Agents cannot run on this server yet:</p>
+            <ul className="text-text-muted m-0 flex list-disc flex-col gap-1 pl-5">
+              {missing.map((check) => (
+                <li key={check.name}>{check.detail}</li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <AgentChat
+            key={agent.id}
+            agentId={agent.id}
+            draft
+            placeholder="Ask the draft something…"
+            emptyText="Nothing yet. Ask a question to see how the draft answers."
+            userInitial={user.name?.charAt(0) || undefined}
+          />
+        )}
+      </div>
+    </Card>
+  );
+}
