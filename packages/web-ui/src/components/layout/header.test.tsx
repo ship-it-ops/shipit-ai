@@ -23,6 +23,17 @@ describe('trailFor', () => {
     }
   });
 
+  // Pages under an entry lead back to it: the crumb before them is a link.
+  it('leads an agent or a run back to its list', () => {
+    const agents = { label: 'Agents', href: '/ai/agents' };
+    expect(trailFor('/ai/agents/new')).toEqual({ section: agents, page: 'New agent' });
+    expect(trailFor('/ai/agents/3f0e4c1a')).toEqual({ section: agents, page: 'Agent' });
+    expect(trailFor('/ai/runs/3f0e4c1a')).toEqual({
+      section: { label: 'Activity', href: '/ai/activity' },
+      page: 'Run',
+    });
+  });
+
   it('has no trail left for the pre-move routes', () => {
     expect(trailFor('/ask')).toEqual({ page: 'Ask' });
     expect(trailFor('/admin/agent-activity')).toEqual({ page: 'Admin' });
