@@ -1,6 +1,6 @@
 ---
 type: status
-status: active
+status: completed
 created: 2026-11-02
 updated: 2026-12-03
 author: claude-session-2026-11-02
@@ -11,6 +11,8 @@ importance: standard
 ---
 
 # Security round 11 is on `security-round-11`, extended 2026-12-03 (next, hono, cross-spawn, ws, glob, minimatch); draft PR #150
+
+> Completed: pull request #150 is merged
 
 ## Scope
 
