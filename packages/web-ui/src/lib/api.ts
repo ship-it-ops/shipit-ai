@@ -16,7 +16,7 @@ export const AUTH_REQUIRED_EVENT = 'shipit:auth-required';
  * `fetch()` calls won't send the session cookie cross-origin and won't
  * notify the redirect handler on auth failure.
  */
-async function fetchApi(input: string, init?: RequestInit): Promise<Response> {
+export async function fetchApi(input: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, { ...init, credentials: 'include' });
   if (response.status === 401 && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
