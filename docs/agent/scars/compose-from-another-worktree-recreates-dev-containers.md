@@ -46,4 +46,4 @@ outside the main checkout.
 ## Related
 
 - [pnpm-install-under-live-next-dev-serves-stale-bundle](pnpm-install-under-live-next-dev-serves-stale-bundle.md) — another "looks like data loss, is not" local-dev trap.
-- [ai-agents-platform-handoff](../status/ai-agents-platform-handoff.md) — where it happened.
+- [ai-agents-platform-handoff](../archive/ai-agents-platform-handoff.md) — where it happened.

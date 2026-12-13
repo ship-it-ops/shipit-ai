@@ -1,6 +1,6 @@
 ---
 type: status
-status: active
+status: completed
 created: 2026-10-01
 updated: 2026-12-13
 author: claude-session-2026-10-02 (agents workstream; handoff written 2026-10-04)
@@ -12,6 +12,8 @@ importance: core
 ---
 
 # Handoff: AI agents — the Milestone 1 UI is built on `agents-ui`, reviewed and fixed; next is its pull request, then Milestone 2
+
+> Completed: pull request #159 for branch agents-ui is merged
 
 Read "Where it stands" first. The sections after it are the 2026-10-04 hand-off, kept for
 the decisions, facts and deferred items they record; where they say the UI plan is not
