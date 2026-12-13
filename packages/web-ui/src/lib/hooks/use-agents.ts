@@ -1,0 +1,93 @@
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import {
+  fetchAiStatus,
+  fetchModels,
+  fetchTools,
+  getAgent,
+  getRun,
+  getRunMessages,
+  listAgents,
+  listAgentVersions,
+  listRuns,
+  type RunStatus,
+} from '@/lib/agents-api';
+
+// Prerequisites change rarely but matter the moment they do (a runner coming
+// up, a migration landing): poll gently while an AI page is open.
+export function useAiStatus() {
+  return useQuery({
+    queryKey: ['ai', 'status'],
+    queryFn: fetchAiStatus,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+export function useModels(enabled = true) {
+  return useQuery({ queryKey: ['ai', 'models'], queryFn: fetchModels, enabled, staleTime: 60_000 });
+}
+
+export function useTools(enabled = true) {
+  return useQuery({
+    queryKey: ['ai', 'tools'],
+    queryFn: fetchTools,
+    enabled,
+    staleTime: 60_000,
+    select: (data) => data.tools,
+  });
+}
+
+export function useAgents(opts: { includeArchived?: boolean } = {}) {
+  return useQuery({
+    queryKey: ['agents', 'list', opts.includeArchived ?? false],
+    queryFn: () => listAgents(opts),
+  });
+}
+
+export function useAgent(id: string | null) {
+  return useQuery({
+    queryKey: ['agents', 'detail', id],
+    queryFn: () => getAgent(id!),
+    enabled: id !== null,
+    // The editor holds its own draft; a background refetch must not move the
+    // revision under it (a conflict is reported on save instead).
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useAgentVersions(id: string | null) {
+  return useQuery({
+    queryKey: ['agents', 'versions', id],
+    queryFn: () => listAgentVersions(id!),
+    enabled: id !== null,
+    select: (data) => data.items,
+  });
+}
+
+export function useRuns(filters: { agentId?: string; status?: RunStatus; limit?: number }) {
+  return useQuery({
+    queryKey: ['runs', 'list', filters],
+    queryFn: () => listRuns(filters),
+    refetchInterval: 10_000,
+  });
+}
+
+export function useRun(id: string | null) {
+  return useQuery({ queryKey: ['runs', 'detail', id], queryFn: () => getRun(id!), enabled: !!id });
+}
+
+/**
+ * A run's stored transcript and the audit records of its tool calls.
+ * `version` is anything that changes when the transcript grows (the number of
+ * messages the live stream has delivered), so the records follow it.
+ */
+export function useRunTranscript(id: string | null, version: number) {
+  return useQuery({
+    queryKey: ['runs', 'transcript', id, version],
+    queryFn: () => getRunMessages(id!),
+    enabled: !!id,
+    placeholderData: (previous) => previous,
+  });
+}

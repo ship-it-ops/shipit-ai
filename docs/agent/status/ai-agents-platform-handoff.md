@@ -2,19 +2,85 @@
 type: status
 status: active
 created: 2026-10-01
-updated: 2026-10-04
+updated: 2026-12-13
 author: claude-session-2026-10-02 (agents workstream; handoff written 2026-10-04)
-branch: ai-agents-design (to be merged; the work continues on a new branch from main)
+branch: agents-ui
+done_when: branch:agents-ui
 agent: none (handed off)
 tags: [ai, agents, workflows, handoff, postgres, vertex, web-ui]
 importance: core
 ---
 
-# Handoff: AI agents — backend is on `ai-agents-design`, ready to PR; next is the UI plan, on a new branch
+# Handoff: AI agents — the Milestone 1 UI is built on `agents-ui`, reviewed and fixed; next is its pull request, then Milestone 2
 
-Read this first, then the plan you are about to execute. It replaces the conversations that
-produced it. The previous version of this note (longer, with the session-by-session history)
-is in git: `git show 423e628:docs/agent/status/ai-agents-platform-handoff.md`.
+Read "Where it stands" first. The sections after it are the 2026-10-04 hand-off, kept for
+the decisions, facts and deferred items they record; where they say the UI plan is not
+executed, that is history. The earlier version of this note is in git:
+`git show 423e628:docs/agent/status/ai-agents-platform-handoff.md`.
+
+## Where it stands (2026-12-13)
+
+- **Backend:** on `main` since #119 (`d966fa2`).
+- **UI:** `docs/superpowers/plans/2026-10-04-agents-ui.md` executed on `agents-ui` (worktree
+  `.claude/worktrees/agents-ui`), all 9 tasks, one commit per task, `origin/main` merged in
+  at `ba87739`. A final whole-branch review found no critical issue and six important ones; all
+  six were fixed test-first in `9d9b808`. Branch head when this was written: `9d9b808`, pushed to
+  `origin/agents-ui`; check `git log origin/agents-ui` for anything newer. No pull request had
+  been opened when this was written: the owner opens it, or approves opening it.
+- **Gate:** `pnpm typecheck && pnpm test && pnpm lint && pnpm format:check` passed on the head
+  (web-ui 357 tests; lint has 18 warnings, none in files this work added).
+- **Deviations from the plan, each deliberate:** the tool catalog and the editor list 7 graph
+  tools, not 8 (`graph_query` is `agents: false`); test counts are 6 higher than the plan's
+  because `main` gained web-ui tests (#132) after the plan was cut.
+
+**Seen in a browser on 2026-12-12** against the real local stack: the agents list, the
+editor (validation messages, draft save, publish with the diff, versions, runs tab,
+unsaved-changes state, archive), the run view (on an earlier real run with tool calls), Ask,
+and the off-state with Redis stopped. No console errors; cross-origin `PUT`, `POST` and
+`DELETE` all worked.
+
+**Not seen in a browser:** a model's answer arriving live in the test panel or Ask, and a
+follow-up in the same conversation. Every run failed at Vertex with 403
+`aiplatform.endpoints.predict` on `ship-it-ai-portal` (`gemini-3.6-flash`). The local
+Application Default Credentials were a user login while the active gcloud account belonged
+to another organisation, so the likely cause is the login, not the code (hypothesis, not
+confirmed). The UI showed the failure cleanly. The review fixes I2 and I3 below touch exactly
+this path, with unit tests only: check it by hand once a model answers.
+
+**Fixed after the final review** (`9d9b808`): a failed or changed status poll no longer
+unmounts an AI page (it threw away unsaved editor work and open conversations); a tool call
+the runner answered with `{ error: { code, message } }` shows as failed in chat; after a
+follow-up the composer stays held and the question stays on screen until the stream catches
+up; ⌘↵ no longer submits while held; the publish diff shows the changed part of long fields;
+after a save the test panel's next question starts a new conversation.
+
+**Deferred minors from that review** (not fixed): an archived agent opens as an editable
+editor (saves answer 404); Stop gives no feedback until the next run event; a new agent has no
+model when `ai.defaultModel` is unset; the run view refetches the whole transcript for every
+streamed message; a taken slug shows as a page banner, not under the field; Publish is
+disabled without a reason if the versions query fails; no Reconnect for a stream the browser
+gave up on.
+
+**Set aside by the review as outside Milestone 1** (each judged and left as is): no
+unsaved-changes prompt on leaving the editor; lists show the first 50 agents and runs; the
+effort picker omits `none` and `xhigh`; session expiry during a stream says "Live updates
+stopped"; grants for services or effects not in the catalog cannot be seen in the matrix; the
+model picker does not mark models without tool support; run header figures update only on a
+status change; within a turn all tool calls render before the text; and, in local dev with
+auth off, CORS reflects any origin with credentials for `PUT`, `PATCH` and `DELETE` too, as it
+already did for `POST`.
+
+**Next, in order:**
+
+1. Open the pull request for `agents-ui` when the owner says so (it is a public repository;
+   CI's review posts publicly on a non-draft pull request).
+2. With a Vertex login that works (`gcloud auth application-default login` as an account
+   with Vertex access on `ship-it-ai-portal`), check by hand: a test-panel answer arriving
+   with its tool calls, a follow-up in the same conversation, Ask, and a saved draft starting
+   a new conversation.
+3. After the merge, archive this note (its check: `done_when: branch:agents-ui`) and open a
+   status note for Milestone 2 (triggers and chaining; see "Next session" step 5 below).
+4. The owner's open questions in "Waiting on the owner" below were not revisited.
 
 ## The owner's plan (2026-10-04)
 

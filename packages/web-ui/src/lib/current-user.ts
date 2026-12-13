@@ -145,6 +145,14 @@ export function useCurrentUser(): CurrentUser {
   return data ?? PLACEHOLDER_USER;
 }
 
+/** Whether the user holds a capability; `*` (admins) holds all of them. */
+export function hasCapability(
+  user: Pick<CurrentUser, 'capabilities'>,
+  capability: string,
+): boolean {
+  return user.capabilities.includes('*') || user.capabilities.includes(capability);
+}
+
 /** Same source as `useCurrentUser` but returns the full React Query
  *  state so callers can branch on `isLoading` / `isError`. */
 export function useCurrentUserQuery() {

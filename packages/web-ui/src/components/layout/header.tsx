@@ -23,6 +23,7 @@ const TRAILS: Record<string, Trail> = {
   '/explore/query': { section: { label: 'Explore' }, page: 'Query Playground' },
   '/ai/ask': { section: { label: 'AI' }, page: 'Ask' },
   '/ai/agents': { section: { label: 'AI' }, page: 'Agents' },
+  '/ai/agents/new': { section: { label: 'Agents', href: '/ai/agents' }, page: 'New agent' },
   '/ai/workflows': { section: { label: 'AI' }, page: 'Workflows' },
   '/ai/activity': { section: { label: 'AI' }, page: 'Activity' },
   '/ai/tools': { section: { label: 'AI' }, page: 'Tools' },
@@ -43,8 +44,23 @@ const TRAILS: Record<string, Trail> = {
   '/settings': { page: 'Settings' },
 };
 
+// Pages under a nav entry (an agent, a run): the crumb before them leads back
+// to the list they belong to.
+const NESTED_TRAILS: ReadonlyArray<{ prefix: string; trail: Trail }> = [
+  {
+    prefix: '/ai/agents/',
+    trail: { section: { label: 'Agents', href: '/ai/agents' }, page: 'Agent' },
+  },
+  {
+    prefix: '/ai/runs/',
+    trail: { section: { label: 'Activity', href: '/ai/activity' }, page: 'Run' },
+  },
+];
+
 export function trailFor(pathname: string): Trail {
   if (TRAILS[pathname]) return TRAILS[pathname];
+  const nested = NESTED_TRAILS.find((n) => pathname.startsWith(n.prefix));
+  if (nested) return nested.trail;
   const slug = pathname.replace(/^\//, '').split('/')[0] ?? '';
   return { page: slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : 'Home' };
 }

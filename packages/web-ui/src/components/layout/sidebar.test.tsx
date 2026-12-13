@@ -127,6 +127,24 @@ describe('Sidebar', () => {
     expect(screen.getByRole('link', { name: /ask/i }).getAttribute('aria-current')).toBeNull();
   });
 
+  // A run's page has no nav entry of its own; it belongs to Activity.
+  it('highlights Activity on a run page', () => {
+    mockPath.value = '/ai/runs/3f0e4c1a';
+    renderWithQueryClient(<Sidebar />);
+    expect(screen.getByRole('link', { name: /activity/i }).getAttribute('aria-current')).toBe(
+      'page',
+    );
+  });
+
+  it('marks only the pages that are still placeholders as Soon', () => {
+    const ai = NAV_GROUPS.find((g) => g.label === 'AI')!;
+    expect(ai.items.filter((i) => i.badge === 'Soon').map((i) => i.label)).toEqual([
+      'Workflows',
+      'Activity',
+      'Tools',
+    ]);
+  });
+
   it('gives every entry in a group its own icon, so a collapsed group is readable', () => {
     for (const group of NAV_GROUPS) {
       const glyphs = group.items.map((i) => i.glyph);

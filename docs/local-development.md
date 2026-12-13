@@ -361,7 +361,16 @@ MCP clients (the tool metadata marks it `agents: false`). The runner needs:
 Docker stack it is behind a profile, because it needs your gcloud credentials:
 `docker compose -f docker/docker-compose.yml --profile agents up -d`. On its
 first boot with a database, the api-server creates the built-in **Graph
-assistant**. Try it from a terminal:
+assistant**.
+
+In the web UI (`pnpm start:all`, then <http://localhost:3000>): **AI → Ask**
+chats with the Graph assistant; **AI → Agents** lists agents, and an agent's
+page edits its draft, tests it in the panel on the right, publishes it and
+shows its runs. A run's page is `/ai/runs/<id>`. With something missing
+(database, schema, model, runner) these pages say what, from
+`GET /api/ai/status`.
+
+Or from a terminal:
 
 ```bash
 AGENT=$(curl -s localhost:3001/api/agents | jq -r '.items[] | select(.slug=="graph-assistant") | .id')

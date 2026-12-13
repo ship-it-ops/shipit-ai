@@ -16,6 +16,8 @@ interface NavLink {
   glyph: GlyphName;
   /** Optional trailing badge — e.g., 'P2' for Phase 2. */
   badge?: string;
+  /** Other path prefixes this entry is active for (pages with no entry of their own). */
+  also?: ReadonlyArray<string>;
   /** Only render for admins. Cosmetic — the routes are server-gated too. */
   adminOnly?: boolean;
 }
@@ -44,9 +46,16 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
     label: 'AI',
     items: [
       { label: 'Ask', href: '/ai/ask', glyph: 'ask' },
-      { label: 'Agents', href: '/ai/agents', glyph: 'bot', badge: 'Soon' },
+      { label: 'Agents', href: '/ai/agents', glyph: 'bot' },
       { label: 'Workflows', href: '/ai/workflows', glyph: 'workflow', badge: 'Soon' },
-      { label: 'Activity', href: '/ai/activity', glyph: 'activity', badge: 'Soon' },
+      // A run's page (/ai/runs/<id>) belongs to Activity.
+      {
+        label: 'Activity',
+        href: '/ai/activity',
+        glyph: 'activity',
+        badge: 'Soon',
+        also: ['/ai/runs'],
+      },
       { label: 'Tools', href: '/ai/tools', glyph: 'package', badge: 'Soon' },
       // 'server', not 'sparkle': 'ask' and 'sparkle' are the same icon, and a
       // collapsed group must show distinct icons.
@@ -99,16 +108,20 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
  *
  * Returns the matching href, or `null` if nothing matches.
  */
-function pickActiveHref(pathname: string, hrefs: ReadonlyArray<string>): string | null {
-  let best: string | null = null;
-  for (const href of hrefs) {
-    const matches =
-      href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(href + '/');
-    if (matches && (!best || href.length > best.length)) {
-      best = href;
+function pickActiveHref(
+  pathname: string,
+  links: ReadonlyArray<Pick<NavLink, 'href' | 'also'>>,
+): string | null {
+  const under = (prefix: string) => pathname === prefix || pathname.startsWith(prefix + '/');
+  let best: { href: string; length: number } | null = null;
+  for (const link of links) {
+    const prefixes = link.href === '/' ? [] : [link.href, ...(link.also ?? [])];
+    const matched = link.href === '/' && pathname === '/' ? ['/'] : prefixes.filter(under);
+    for (const prefix of matched) {
+      if (!best || prefix.length > best.length) best = { href: link.href, length: prefix.length };
     }
   }
-  return best;
+  return best?.href ?? null;
 }
 
 function SidebarNavItem({
@@ -201,8 +214,10 @@ export function Sidebar() {
     // A group whose items all got filtered out shouldn't render a bare label.
     .filter((g) => g.items.length > 0);
 
-  const allHrefs = decoratedGroups.flatMap((g) => g.items.map((i) => i.href));
-  const activeHref = pickActiveHref(pathname, allHrefs);
+  const activeHref = pickActiveHref(
+    pathname,
+    decoratedGroups.flatMap((g) => g.items),
+  );
 
   const labeledGroups = decoratedGroups.filter((g) => g.label);
 
