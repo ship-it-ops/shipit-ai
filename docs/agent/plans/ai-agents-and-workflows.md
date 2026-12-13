@@ -145,8 +145,14 @@ layer or UI yet.
 worker, Vertex model client, graph read tools via `@shipit-ai/mcp-server/tools`, the run
 loop with leases, limits, cancel, chat turns and crash recovery), migration `0003_runs.sql`,
 the runs API and live stream in api-server, and the built-in Graph assistant. Approvals
-(Milestone 3) are not in it: a tool whose grant is `ask` is not offered yet. The UI half
-(agent editor, test panel, run view, Ask) is the next plan.
+(Milestone 3) are not in it: a tool whose grant is `ask` is not offered yet. Its final review
+fixes added migration `0004_agent_usage.sql` (daily token usage by day).
+
+**Milestone 1, UI** per `docs/superpowers/plans/2026-10-04-agents-ui.md`: `GET /api/tools`,
+the agents list, the agent editor (draft save with `If-Match`, publish with a diff, versions,
+runs, archive), the tools-and-permissions matrix, the test panel, Ask on the Graph assistant,
+the run view, and the off-states from `GET /api/ai/status`. Activity, Tools and Workflows
+stay placeholders until their milestones.
 
 ## Related
 
