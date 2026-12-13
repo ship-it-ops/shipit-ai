@@ -5,7 +5,7 @@
 
 ## Unfinished work
 
-- [ai-agents-platform-handoff](status/ai-agents-platform-handoff.md) — Handoff: AI agents — backend is on `ai-agents-design`, ready to PR; next is the UI plan, on a new branch
+- [ai-agents-platform-handoff](status/ai-agents-platform-handoff.md) — Handoff: AI agents — the Milestone 1 UI is built on `agents-ui`, reviewed and fixed; next is its pull request, then Milestone 2
 
 ## Plans
 
