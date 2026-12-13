@@ -18,8 +18,20 @@ export interface PublishDialogProps {
   onConfirm(note: string): void;
 }
 
-function clip(text: string): string {
-  return text.length > 400 ? `${text.slice(0, 400)}…` : text;
+const MAX_SHOWN = 400;
+const SHOWN_BEFORE_CHANGE = 120;
+
+// Long fields are shortened to the same window on both sides, starting a
+// little before the first character that differs, so the change is on screen.
+function excerpts(before: string, after: string): [string, string] {
+  if (before.length <= MAX_SHOWN && after.length <= MAX_SHOWN) return [before, after];
+  let first = 0;
+  while (first < before.length && first < after.length && before[first] === after[first]) first++;
+  const start = Math.max(0, first - SHOWN_BEFORE_CHANGE);
+  const end = start + MAX_SHOWN;
+  const cut = (text: string) =>
+    `${start > 0 ? '…' : ''}${text.slice(start, end)}${text.length > end ? '…' : ''}`;
+  return [cut(before), cut(after)];
 }
 
 export function PublishDialog({
@@ -79,19 +91,20 @@ export function PublishDialog({
                 </tr>
               </thead>
               <tbody>
-                {changes.map((c) => (
-                  <tr key={c.field} className="border-border border-t align-top">
-                    <th scope="row" className="text-text py-1 pr-3 text-left font-medium">
-                      {c.field}
-                    </th>
-                    <td className="text-text-muted py-1 pr-3 font-mono whitespace-pre-wrap">
-                      {clip(c.before)}
-                    </td>
-                    <td className="text-text py-1 font-mono whitespace-pre-wrap">
-                      {clip(c.after)}
-                    </td>
-                  </tr>
-                ))}
+                {changes.map((c) => {
+                  const [before, after] = excerpts(c.before, c.after);
+                  return (
+                    <tr key={c.field} className="border-border border-t align-top">
+                      <th scope="row" className="text-text py-1 pr-3 text-left font-medium">
+                        {c.field}
+                      </th>
+                      <td className="text-text-muted py-1 pr-3 font-mono whitespace-pre-wrap">
+                        {before}
+                      </td>
+                      <td className="text-text py-1 font-mono whitespace-pre-wrap">{after}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

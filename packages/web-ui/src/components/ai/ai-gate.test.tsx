@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'vitest-axe';
 import { renderWithQuery } from '@/test/render-with-query';
@@ -81,6 +81,46 @@ describe('AiGate', () => {
     renderWithQuery(<AiGate need="runs">page body</AiGate>);
     await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('page body')).toBeInTheDocument();
+  });
+
+  // The status is polled every 30 seconds. A poll that fails once the page is
+  // in use (the api-server restarting, a 502, a dropped connection) must not
+  // take the page away: it would throw away what the person has typed.
+  it('keeps the page and what was typed in it when a later status check fails', async () => {
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce(ALL_OK);
+    const { client } = renderWithQuery(
+      <AiGate need="definitions">
+        <input aria-label="Instructions" />
+      </AiGate>,
+    );
+    await userEvent.type(await screen.findByLabelText('Instructions'), 'half-written');
+
+    vi.mocked(fetchAiStatus).mockRejectedValueOnce(new Error('502'));
+    await act(() => client.refetchQueries({ queryKey: ['ai', 'status'] }));
+
+    // React Query tells the component on a timer, after the refetch settles.
+    expect(await screen.findByText(/could not re-check agent features/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Instructions')).toHaveValue('half-written');
+  });
+
+  // A runner heartbeat gap or a Redis restart while someone is mid-conversation
+  // on Ask: say what is missing, but leave the conversation where it is.
+  it('keeps the page and names what went missing when a prerequisite goes away later', async () => {
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce(ALL_OK);
+    const { client } = renderWithQuery(
+      <AiGate need="runs">
+        <input aria-label="Question" />
+      </AiGate>,
+    );
+    await userEvent.type(await screen.findByLabelText('Question'), 'who owns checkout');
+
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce(NO_RUNNER);
+    await act(() => client.refetchQueries({ queryKey: ['ai', 'status'] }));
+
+    expect(
+      await screen.findByText('No agent runner has checked in for 60 seconds.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Question')).toHaveValue('who owns checkout');
   });
 
   it('has no axe violations when blocked', async () => {

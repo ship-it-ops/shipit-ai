@@ -38,6 +38,25 @@ describe('PublishDialog', () => {
     expect(row).toHaveTextContent('gemini-pro');
   });
 
+  // Long fields are shortened, but never so that the change itself is cut
+  // off: an edit to the last paragraph of long instructions must show.
+  it('shows the changed part of a long field, not just its start', () => {
+    const intro = 'You answer questions about the catalog. '.repeat(20); // 800 characters
+    render(
+      <PublishDialog
+        open
+        onOpenChange={() => {}}
+        published={{ ...PUBLISHED, definition: { ...V1, instructions: `${intro}Be brief.` } }}
+        draft={{ ...V1, instructions: `${intro}Cite the tools you used.` }}
+        pending={false}
+        onConfirm={() => {}}
+      />,
+    );
+    const row = screen.getByRole('row', { name: /Instructions/ });
+    expect(row).toHaveTextContent('Be brief.');
+    expect(row).toHaveTextContent('Cite the tools you used.');
+  });
+
   it('publishes with the note given', async () => {
     const onConfirm = vi.fn();
     render(

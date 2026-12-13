@@ -125,6 +125,50 @@ describe('buildTranscript', () => {
     });
   });
 
+  // The runner stores every result as JSON and reports a failed call (tool
+  // error, invalid input, unknown tool, outcome unknown) as { error: { code,
+  // message } } inside it (agent-runner/src/model/messages.ts). Chat has no
+  // audit records, so this is all it has to tell failed from done.
+  it('marks a call the runner answered with an error as failed', () => {
+    seq = 0;
+    const items = buildTranscript([
+      msg({ role: 'user', content: 'q' }),
+      msg({
+        role: 'assistant',
+        content: [
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'graph__find_owners', input: {} },
+          { type: 'tool-call', toolCallId: 'c2', toolName: 'graph__graph_stats', input: {} },
+        ],
+      }),
+      msg({
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'c1',
+            toolName: 'graph__find_owners',
+            output: {
+              type: 'json',
+              value: { error: { code: 'TOOL_ERROR', message: 'Neo4j unavailable' } },
+            },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'c2',
+            toolName: 'graph__graph_stats',
+            output: { type: 'json', value: { rows: [{ error: 'a column named error' }] } },
+          },
+        ],
+      }),
+    ]);
+    expect(items[1]).toMatchObject({
+      toolCalls: [
+        { callId: 'c1', status: 'failed' },
+        { callId: 'c2', status: 'succeeded' },
+      ],
+    });
+  });
+
   // The audit record knows what the transcript cannot: denied versus failed,
   // the policy and decision, and how long the call took.
   it('prefers the audit record for a call when one is given', () => {

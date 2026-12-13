@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { renderWithQuery } from '@/test/render-with-query';
 import { fetchAiStatus, type Agent } from '@/lib/agents-api';
 import { TestPanel } from './test-panel';
@@ -14,14 +14,22 @@ vi.mock('@/lib/current-user', async (importOriginal) => ({
   useCurrentUser: () => ({ capabilities, name: 'Ada Lovelace' }),
 }));
 vi.mock('./agent-chat', () => ({
-  AgentChat: ({ agentId, draft }: { agentId: string; draft?: boolean }) => (
+  AgentChat: ({
+    agentId,
+    draft,
+    draftRevision,
+  }: {
+    agentId: string;
+    draft?: boolean;
+    draftRevision?: number;
+  }) => (
     <div data-testid="chat">
-      chat with {agentId} {draft ? 'draft' : 'published'}
+      chat with {agentId} {draft ? 'draft' : 'published'} at revision {String(draftRevision)}
     </div>
   ),
 }));
 
-const AGENT = { id: 'a1', name: 'Triage', enabled: true } as Agent;
+const AGENT = { id: 'a1', name: 'Triage', enabled: true, revision: 3 } as Agent;
 
 describe('TestPanel', () => {
   beforeEach(() => {
@@ -36,6 +44,36 @@ describe('TestPanel', () => {
   it('chats with the saved draft', async () => {
     renderWithQuery(<TestPanel agent={AGENT} />);
     expect(await screen.findByTestId('chat')).toHaveTextContent('chat with a1 draft');
+  });
+
+  // A run keeps the definition it started with; the chat needs the draft's
+  // revision to notice that the author has saved since.
+  it('tells the chat which revision of the draft is saved', async () => {
+    renderWithQuery(<TestPanel agent={AGENT} />);
+    expect(await screen.findByTestId('chat')).toHaveTextContent('at revision 3');
+  });
+
+  it('keeps a conversation in progress when agents stop being available', async () => {
+    const { client } = renderWithQuery(<TestPanel agent={AGENT} />);
+    await screen.findByTestId('chat');
+    // A conversation starts after the first status answer has reached the
+    // panel (React Query delivers it on a timer).
+    await waitFor(() => expect(client.getQueryState(['ai', 'status'])?.status).toBe('success'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    vi.mocked(fetchAiStatus).mockResolvedValue({
+      available: false,
+      definitionsAvailable: true,
+      checks: [
+        { name: 'runner', ok: false, detail: 'No agent runner has checked in for 60 seconds.' },
+      ],
+    });
+    await act(() => client.refetchQueries({ queryKey: ['ai', 'status'] }));
+
+    expect(
+      await screen.findByText('No agent runner has checked in for 60 seconds.'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('chat')).toBeInTheDocument();
   });
 
   it('names what is missing when agents cannot run', async () => {

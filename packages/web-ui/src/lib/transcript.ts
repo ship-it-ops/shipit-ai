@@ -58,8 +58,16 @@ function textOf(message: TranscriptMessage): string {
     .join('\n');
 }
 
+// The runner stores every result as `json` and reports a failed call as
+// `{ error: { code, message } }` (agent-runner/src/model/messages.ts); the AI
+// SDK's own error shapes are `error-text` and `error-json`.
 function isErrorOutput(output: ToolResultPart['output']): boolean {
-  return output.type === 'error-text' || output.type === 'error-json';
+  if (output.type === 'error-text' || output.type === 'error-json') return true;
+  if (output.type !== 'json' || typeof output.value !== 'object' || output.value === null) {
+    return false;
+  }
+  const error = (output.value as { error?: unknown }).error;
+  return typeof error === 'object' && error !== null && 'code' in error;
 }
 
 function durationOf(record: ToolCall): number | undefined {
