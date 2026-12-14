@@ -1,6 +1,6 @@
 ---
 type: status
-status: active
+status: completed
 created: 2026-10-01
 updated: 2026-12-13
 author: claude-session-2026-10-02 (agents workstream; handoff written 2026-10-04)
@@ -12,6 +12,8 @@ importance: core
 ---
 
 # Handoff: AI agents — the Milestone 1 UI is built on `agents-ui`, reviewed and fixed; next is its pull request, then Milestone 2
+
+> Completed: pull request #159 for branch agents-ui is merged
 
 Read "Where it stands" first. The sections after it are the 2026-10-04 hand-off, kept for
 the decisions, facts and deferred items they record; where they say the UI plan is not
@@ -39,13 +41,27 @@ unsaved-changes state, archive), the run view (on an earlier real run with tool 
 and the off-state with Redis stopped. No console errors; cross-origin `PUT`, `POST` and
 `DELETE` all worked.
 
-**Not seen in a browser:** a model's answer arriving live in the test panel or Ask, and a
-follow-up in the same conversation. Every run failed at Vertex with 403
-`aiplatform.endpoints.predict` on `ship-it-ai-portal` (`gemini-3.6-flash`). The local
+**Not seen in a browser on 2026-12-12:** a model's answer arriving live in the test panel or
+Ask, and a follow-up in the same conversation. Every run failed at Vertex with 403
+`aiplatform.endpoints.predict` on `ship-it-ai-portal` (`gemini-3.8-flash`). The local
 Application Default Credentials were a user login while the active gcloud account belonged
-to another organisation, so the likely cause is the login, not the code (hypothesis, not
-confirmed). The UI showed the failure cleanly. The review fixes I2 and I3 below touch exactly
-this path, with unit tests only: check it by hand once a model answers.
+to another organisation. The UI showed the failure cleanly.
+
+**Checked live on 2026-12-13**, on `main` at `782ee1d`, after a fresh
+`gcloud auth application-default login` (a direct Vertex call then answered, which confirms
+the login was the cause). Against the real local stack:
+
+- The Graph assistant's test panel answered with its tool calls arriving live, then answered
+  a follow-up in the same run. After sending the follow-up, the question stayed on screen and
+  the composer stayed held, with Stop offered, until the runner picked it up. ⌘↵ pressed
+  while held sent nothing: the run had exactly two questions.
+- Ask answered, then answered a follow-up that relied on the earlier question.
+- On a throwaway agent: after a draft save the panel said the draft had changed, and the next
+  question started a new run (two runs for the agent). The agent was archived afterwards.
+- No console errors.
+
+Not reproduced live: a tool call that fails (fix I2); it has a unit test with the runner's
+real output shape.
 
 **Fixed after the final review** (`9d9b808`): a failed or changed status poll no longer
 unmounts an AI page (it threw away unsaved editor work and open conversations); a tool call
@@ -74,10 +90,7 @@ already did for `POST`.
 
 1. Open the pull request for `agents-ui` when the owner says so (it is a public repository;
    CI's review posts publicly on a non-draft pull request).
-2. With a Vertex login that works (`gcloud auth application-default login` as an account
-   with Vertex access on `ship-it-ai-portal`), check by hand: a test-panel answer arriving
-   with its tool calls, a follow-up in the same conversation, Ask, and a saved draft starting
-   a new conversation.
+2. Done 2026-12-13: the live check by hand (see "Checked live" above).
 3. After the merge, archive this note (its check: `done_when: branch:agents-ui`) and open a
    status note for Milestone 2 (triggers and chaining; see "Next session" step 5 below).
 4. The owner's open questions in "Waiting on the owner" below were not revisited.
