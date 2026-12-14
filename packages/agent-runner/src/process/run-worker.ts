@@ -5,6 +5,7 @@ import { Worker, type Job } from 'bullmq';
 import {
   AGENT_RUNS_QUEUE,
   parseRedisUrl,
+  setUpBeforeClose,
   type RunJob,
   type RunQueueOptions,
 } from '@shipit-ai/agents';
@@ -32,6 +33,7 @@ export class RunWorker {
   }
 
   async close(): Promise<void> {
+    await setUpBeforeClose(this.worker);
     await this.worker.close();
   }
 }
