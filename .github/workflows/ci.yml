@@ -293,8 +293,8 @@ jobs:
         if: steps.workflow_check.outputs.changed != 'true'
         uses: anthropics/claude-code-action@v1
         env:
-          # The ship-reviewed-prs skill auto-detects CI mode from CI=true (set
-          # by GitHub Actions) and submits the review via `gh`. Give gh the
+          # The ship-reviewed-prs skill submits the review via `gh` (its script
+          # also recognises GitHub Actions by itself). Give gh the
           # default workflow token — same scope the rest of CI uses.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -306,19 +306,20 @@ jobs:
           # a new comment per CI invocation — keeps the PR conversation
           # readable when reviews run repeatedly (push, rebase, retries).
           use_sticky_comment: true
-          # Pull the ship-reviewed-prs skill from the ship-it-ops/ship-code
-          # marketplace (multi-persona review with comment-lifecycle
-          # suppression + APPROVE / REQUEST_CHANGES / COMMENT decision).
-          # Marketplace manifest: .claude-plugin/marketplace.json on main.
-          plugin_marketplaces: 'https://github.com/ship-it-ops/ship-code.git'
-          plugins: 'ship-reviewed-prs@ship-code'
+          # Install the reviewer from the ship-it-ops/booster marketplace
+          # (its default branch, so a pull request cannot change the reviewer
+          # that reviews it). The shipit plugin holds ship-reviewed-prs and the
+          # sibling skills it loads for depth (ship-secure-code, ship-devops,
+          # ship-tested-code, ...). It replaced ship-reviewed-prs@ship-code.
+          plugin_marketplaces: 'https://github.com/ship-it-ops/booster.git'
+          plugins: 'shipit@booster'
           # Two non-obvious requirements when invoking the skill from inside
           # anthropics/claude-code-action@v1:
           #
           # 1. Use the namespaced `/<plugin>:<command>` form, not the bare
-          #    `/ship-reviewed-prs`. The action's slash-command resolver
-          #    treats the bare form as unknown and falls back unpredictably.
-          #    See ship-it-ops/ship-code → docs/agent/scars/
+          #    `/review-pr`. The action's slash-command resolver treats the
+          #    bare form as unknown and the run ends without a review.
+          #    See ship-it-ops/booster → docs/agent/scars/
           #    bare-slash-command-unknown-in-action.md.
           #
           # 2. Pass `--non-interactive`. The skill normally auto-detects CI
@@ -327,29 +328,26 @@ jobs:
           #    reasoning context inside this action — the skill falls into
           #    local mode, attempts AskUserQuestion ("Should I submit this
           #    to GitHub now?"), gets permission-denied, and silently drops
-          #    the fully-computed review. See ship-it-ops/ship-code →
+          #    the fully-computed review. See ship-it-ops/booster →
           #    docs/agent/scars/ci-mode-auto-detect-unreliable.md. This is
           #    exactly what bit PR #48 (verdict computed, nothing posted).
           #
-          # Default exit behavior of the skill: REQUEST_CHANGES exits 1
-          # (fails the job), APPROVE and COMMENT exit 0. Add `--strict` if
-          # you want COMMENT to also fail.
+          # The skill no longer sets an exit code (`--strict` is gone): the
+          # "Check that a review was posted" step below fails the job instead.
           #
           # Canonical reference workflow:
-          #   ship-it-ops/ship-code → skills/ship-reviewed-prs/examples/
-          #   ci-github-actions-claude-code-action.yml
-          prompt: '/ship-reviewed-prs:review-pr ${{ github.event.pull_request.number }} --non-interactive'
+          #   ship-it-ops/booster → skills/ship-reviewed-prs/examples/pr-review.yml
+          prompt: '/shipit:review-pr ${{ github.event.pull_request.number }} --non-interactive'
           # Keep the agent's tool calls + text in the runner log.
           #
           # Re-enabled to diagnose PR #113, where this job ran to completion
           # (25 turns, ~$3.10, exit 0, zero permission denials) and posted
           # nothing at all — no review, no comment — while the same workflow
           # posted APPROVE reviews on #109-#112. With the output hidden there
-          # is no way to tell whether the skill stalled partway through its
-          # three-step submission (create PENDING review → post inline
-          # comments → submit the verdict), which would leave an invisible
-          # pending review, or whether it simply ended with the review as
-          # text. The PRs that worked were small; #113 is 87 files and ~15.5k
+          # was no way to tell whether the old skill stalled partway through
+          # its three-step submission or simply ended with the review as text.
+          # The current skill posts in one request through its script and
+          # writes a result file that the step below checks. The PRs that worked were small; #113 is 87 files and ~15.5k
           # added lines, so the large-diff path is the suspect.
           #
           # Remove again once a large-diff review is observed submitting
@@ -357,4 +355,39 @@ jobs:
           show_full_output: true
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
-          # Skill source: https://github.com/ship-it-ops/ship-code/tree/main/skills/ship-reviewed-prs
+          # Skill source: https://github.com/ship-it-ops/booster/tree/main/skills/ship-reviewed-prs
+
+      # The current reviewer (ship-reviewed-prs in the shipit plugin, booster
+      # 1.4.0) cannot set the job's exit code, so it writes a result file and
+      # this step turns it into one: the job fails when no review was posted,
+      # and when the review requests changes, as the old skill's exit code did.
+      - name: Check that a review was posted
+        if: always() && !cancelled() && steps.workflow_check.outputs.changed != 'true'
+        env:
+          # none: only a missing review fails the job. request-changes: also a
+          # review that requests changes. comment: also one with should-fixes.
+          FAIL_ON: 'request-changes'
+        run: |
+          result="$RUNNER_TEMP/ship-review/result.json"
+          if [ ! -f "$result" ]; then
+            echo "::error::ship-reviewed-prs did not post a review (no result file). Check the review step's output."
+            exit 1
+          fi
+          cat "$result"
+          posted="$(jq -r '.posted' "$result")"
+          skipped="$(jq -r '.skipped // ""' "$result")"
+          event="$(jq -r '.event // ""' "$result")"
+          verdict="$(jq -r '.verdict // ""' "$result")"
+          if [ "$posted" != "true" ] && [ "$skipped" != "already-reviewed" ] && [ "$skipped" != "closed" ]; then
+            echo "::error::ship-reviewed-prs did not post a review: $(jq -r '(.notes // []) | join(" ")' "$result")"
+            exit 1
+          fi
+          echo "::notice::Review verdict: ${verdict:-none} (posted as ${event:-nothing}${skipped:+, $skipped})"
+          if [ "$FAIL_ON" != "none" ] && [ "$event" = "REQUEST_CHANGES" ]; then
+            echo "::error::The review requests changes."
+            exit 1
+          fi
+          if [ "$FAIL_ON" = "comment" ] && [ "$event" = "COMMENT" ] && [ "$verdict" != "APPROVE" ]; then
+            echo "::error::The review has comments to address."
+            exit 1
+          fi
