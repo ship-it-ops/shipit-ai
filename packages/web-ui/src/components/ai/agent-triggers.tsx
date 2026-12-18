@@ -41,7 +41,22 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const reload = () => queryClient.invalidateQueries({ queryKey: ['triggers', 'list', agent.id] });
+  const listKey = ['triggers', 'list', agent.id];
+  const reload = () => queryClient.invalidateQueries({ queryKey: listKey });
+
+  // The answer's revision is what the next change must send, before the reload is back.
+  // Never its secret: that stays out of the query cache.
+  const remember = ({ secret: _secret, ...saved }: Trigger & { secret?: string }) =>
+    queryClient.setQueryData<{ items: Trigger[] }>(
+      listKey,
+      (old) =>
+        old && {
+          ...old,
+          items: old.items.map((t) =>
+            t.id === saved.id ? { ...saved, lastFiring: t.lastFiring } : t,
+          ),
+        },
+    );
 
   // One change to a stored trigger; the list is read again however it ends.
   const act = async (id: string, change: () => Promise<void>) => {
@@ -70,6 +85,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
   const replaceSecret = (trigger: Trigger) =>
     void act(trigger.id, async () => {
       const saved = await rotateTriggerSecret(trigger.id, trigger.revision);
+      remember(saved);
       setReplacing(null);
       showSecret(saved);
     }).then(() => setReplacing(null));
@@ -149,7 +165,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                 disabled={busy !== null}
                 onCheckedChange={(enabled) =>
                   void act(t.id, async () => {
-                    await updateTrigger(t.id, t.revision, { enabled });
+                    remember(await updateTrigger(t.id, t.revision, { enabled }));
                   })
                 }
               />
@@ -208,6 +224,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
           onSaved={(saved) => {
             setEditing(null);
             setError(null);
+            remember(saved);
             showSecret(saved);
             void reload();
           }}
@@ -297,21 +314,39 @@ function LastFiring({ firing }: { firing: TriggerFiring | null }) {
 }
 
 function WebhookUrl({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
   return (
     <span className="flex items-center gap-2">
       <code className="text-text-muted font-mono text-[11px] [overflow-wrap:anywhere]">{url}</code>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label="Copy webhook URL"
-        icon={<IconGlyph name={copied ? 'check' : 'copy'} />}
-        // No clipboard outside a secure context; the URL is there to select.
-        onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
-      >
-        {copied ? 'Copied' : 'Copy'}
-      </Button>
+      <CopyButton value={url} label="Copy webhook URL" />
     </span>
+  );
+}
+
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [outcome, setOutcome] = useState<'copied' | 'failed' | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setOutcome('copied');
+    } catch {
+      // No clipboard outside a secure context, or the browser refused: the text is there to select.
+      setOutcome('failed');
+    }
+  };
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={label}
+      icon={<IconGlyph name={outcome === 'copied' ? 'check' : 'copy'} />}
+      onClick={() => void copy()}
+    >
+      {outcome === 'copied'
+        ? 'Copied'
+        : outcome === 'failed'
+          ? 'Copy failed. Select the text and copy it.'
+          : 'Copy'}
+    </Button>
   );
 }
 
@@ -332,11 +367,17 @@ function SecretPanel({ url, secret, onDone }: NewSecret & { onDone: () => void }
       <dl className="m-0 flex flex-col gap-3 text-[12px]">
         <div>
           <dt className="text-text-muted">URL</dt>
-          <dd className="m-0 font-mono [overflow-wrap:anywhere] select-all">{url}</dd>
+          <dd className="m-0 flex items-center gap-2">
+            <span className="font-mono [overflow-wrap:anywhere] select-all">{url}</span>
+            <CopyButton value={url} label="Copy webhook URL" />
+          </dd>
         </div>
         <div>
           <dt className="text-text-muted">Secret</dt>
-          <dd className="m-0 font-mono [overflow-wrap:anywhere] select-all">{secret}</dd>
+          <dd className="m-0 flex items-center gap-2">
+            <span className="font-mono [overflow-wrap:anywhere] select-all">{secret}</span>
+            <CopyButton value={secret} label="Copy webhook secret" />
+          </dd>
         </div>
         <div>
           <dt className="text-text-muted">Headers the sender sets</dt>

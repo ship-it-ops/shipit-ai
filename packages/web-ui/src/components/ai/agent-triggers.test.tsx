@@ -252,7 +252,7 @@ describe('AgentTriggers', () => {
   it('keeps a new secret on screen when the list cannot be read again', async () => {
     withItems(WEBHOOK);
     vi.mocked(rotateTriggerSecret).mockResolvedValue({ ...WEBHOOK, secret: 'shh-2', revision: 4 });
-    renderWithQuery(<AgentTriggers agent={AGENT} />);
+    const { client } = renderWithQuery(<AgentTriggers agent={AGENT} />);
     const replace = await screen.findByRole('button', { name: 'Replace secret' });
     vi.mocked(listTriggers).mockRejectedValue(new Error('The API is away.'));
     await userEvent.click(replace);
@@ -261,6 +261,66 @@ describe('AgentTriggers', () => {
     );
     expect(await screen.findByText('The API is away.')).toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Webhook secret' })).toHaveTextContent('shh-2');
+    // The answer's revision is cached for the next change; its secret is not.
+    const cached = client.getQueryData<{ items: Trigger[] }>(['triggers', 'list', 'a1']);
+    expect(cached?.items[0]?.revision).toBe(4);
+    expect(JSON.stringify(cached)).not.toContain('shh-2');
+  });
+
+  it('copies the new secret and its URL from the panel', async () => {
+    withItems(WEBHOOK);
+    vi.mocked(rotateTriggerSecret).mockResolvedValue({ ...WEBHOOK, secret: 'shh-2', revision: 4 });
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...window.navigator, clipboard: { writeText } });
+    renderWithQuery(<AgentTriggers agent={AGENT} />);
+    await user.click(await screen.findByRole('button', { name: 'Replace secret' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Replace secret' }),
+    );
+    const panel = await screen.findByRole('dialog', { name: 'Webhook secret' });
+
+    const copyUrl = within(panel).getByRole('button', { name: 'Copy webhook URL' });
+    await user.click(copyUrl);
+    expect(writeText).toHaveBeenLastCalledWith(webhookUrl(WEBHOOK));
+    expect(copyUrl).toHaveTextContent('Copied');
+    const copySecret = within(panel).getByRole('button', { name: 'Copy webhook secret' });
+    await user.click(copySecret);
+    expect(writeText).toHaveBeenLastCalledWith('shh-2');
+    expect(copySecret).toHaveTextContent('Copied');
+
+    // A refused clipboard says so instead of rejecting unhandled.
+    writeText.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+    await user.click(copySecret);
+    expect(copySecret).toHaveTextContent('Copy failed. Select the text and copy it.');
+    expect(copySecret).not.toHaveTextContent('Copied');
+  });
+
+  it('uses the new revision for the next change right after a save', async () => {
+    withItems(SCHEDULE);
+    vi.mocked(updateTrigger).mockResolvedValueOnce({ ...SCHEDULE, enabled: false, revision: 4 });
+    renderWithQuery(<AgentTriggers agent={AGENT} />);
+    const toggle = await screen.findByRole('switch');
+    // The list is not read again in between: only the answer can carry the new revision.
+    vi.mocked(listTriggers).mockRejectedValue(new Error('The API is away.'));
+    await userEvent.click(toggle);
+    expect(updateTrigger).toHaveBeenLastCalledWith('t1', 3, { enabled: false });
+    expect(await screen.findByText('The API is away.')).toBeInTheDocument();
+
+    vi.mocked(updateTrigger).mockResolvedValueOnce({
+      ...SCHEDULE,
+      enabled: false,
+      inputTemplate: 'Weekly digest',
+      revision: 5,
+    });
+    const edit = screen.getByRole('button', { name: 'Edit' });
+    await waitFor(() => expect(edit).toBeEnabled());
+    await userEvent.click(edit);
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Input' }), 'Weekly digest');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save trigger' }));
+    await waitFor(() => expect(updateTrigger).toHaveBeenCalledTimes(2));
+    expect(updateTrigger).toHaveBeenLastCalledWith('t1', 4, { inputTemplate: 'Weekly digest' });
   });
 
   it('reloads when someone else changed the trigger', async () => {
