@@ -48,6 +48,7 @@ import knowledgeRoutes from './routes/knowledge.js';
 import connectorContainerRoutes from './routes/connector-containers.js';
 import agentsRoutes from './routes/agents.js';
 import triggersRoutes from './routes/triggers.js';
+import triggerWebhookRoutes from './routes/trigger-webhook.js';
 import runsRoutes, { type RunEnqueuer } from './routes/runs.js';
 import toolsRoutes from './routes/tools.js';
 import type { RunEventHub } from './services/ai/run-event-hub.js';
@@ -533,6 +534,10 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   await server.register(agentsRoutes, { prefix: '/api/agents' });
   // What starts an agent without a person: schedules, webhooks, other runs.
   await server.register(triggersRoutes, { prefix: '/api/triggers' });
+  // A trigger's inbound webhook. Its own plugin so that its raw-body parser
+  // stays off the routes above. Public: the HMAC signature is its whole auth
+  // (require-auth's PUBLIC_PATH_PATTERNS).
+  await server.register(triggerWebhookRoutes, { prefix: '/api/triggers' });
   // Runs: start one (POST /api/agents/:id/runs), list and read them, chat, cancel.
   await server.register(runsRoutes, { prefix: '/api', keepaliveMs: opts.runStreamKeepaliveMs });
   // The tools an agent can be granted, for the editor's permission matrix.

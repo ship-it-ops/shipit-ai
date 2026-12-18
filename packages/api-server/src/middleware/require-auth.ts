@@ -63,6 +63,13 @@ const PUBLIC_PATH_PREFIXES: ReadonlyArray<string> = [
   '/api/webhooks/github',
 ];
 
+// Public paths that cannot be written as a prefix. Not public in setup mode.
+// A trigger's inbound webhook: its HMAC signature is the entire auth boundary
+// (see routes/trigger-webhook.ts). Only a UUID and nothing after /webhook.
+const PUBLIC_PATH_PATTERNS: ReadonlyArray<RegExp> = [
+  /^\/api\/triggers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/webhook$/i,
+];
+
 const ANONYMOUS_PRINCIPAL: AuthPrincipal = {
   id: 'anonymous',
   email: '',
@@ -131,17 +138,22 @@ function contextFromPrincipal(
   };
 }
 
+// Fastify's request.url includes the query string; strip it before
+// matching so /api/mcp/info?foo=bar still hits the allow-list.
+const pathOf = (url: string): string => url.split('?')[0] ?? url;
+
 function matchesAllowList(url: string, allowList: ReadonlyArray<string>): boolean {
-  // Fastify's request.url includes the query string; strip it before
-  // matching so /api/mcp/info?foo=bar still hits the allow-list.
-  const path = url.split('?')[0] ?? url;
+  const path = pathOf(url);
   return allowList.some((prefix) =>
     prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix,
   );
 }
 
 function isPublicPath(url: string): boolean {
-  return matchesAllowList(url, PUBLIC_PATH_PREFIXES);
+  return (
+    matchesAllowList(url, PUBLIC_PATH_PREFIXES) ||
+    PUBLIC_PATH_PATTERNS.some((pattern) => pattern.test(pathOf(url)))
+  );
 }
 
 async function resolveContext(

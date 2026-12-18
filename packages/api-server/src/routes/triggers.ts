@@ -37,7 +37,7 @@ declare module 'fastify' {
 const SECRET_BYTES = 32;
 
 // Stated here for a server whose status carries no `key` check.
-const NO_KEY: AiCheck = {
+export const NO_KEY: AiCheck = {
   name: 'key',
   ok: false,
   detail:

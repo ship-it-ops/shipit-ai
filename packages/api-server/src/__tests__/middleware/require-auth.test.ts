@@ -21,6 +21,7 @@ function withProbeRoute(server: FastifyInstance, capture: { ctx?: RequestContext
 }
 
 const SIGNING_SECRET = 'test-signing-secret-thirty-two-chars-or-more-please';
+const TRIGGER_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 
 function enableAuth(overrides: Partial<Config['accessControl']['auth']> = {}): Config {
   const base = makeTestConfig();
@@ -189,6 +190,27 @@ describe('require-auth preHandler — auth enabled', () => {
     });
   });
 
+  it('lets a trigger webhook through without a session', async () => {
+    // The route's own refusal, not the auth boundary's: the signature is its authentication.
+    const response = await server.inject({
+      method: 'POST',
+      url: `/api/triggers/${TRIGGER_ID}/webhook?attempt=2`,
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('INVALID_SIGNATURE');
+  });
+
+  it.each([
+    '/api/triggers',
+    `/api/triggers/${TRIGGER_ID}`,
+    `/api/triggers/${TRIGGER_ID}/webhook/extra`,
+    '/api/triggers/not-a-uuid/webhook',
+  ])('keeps %s behind sign-in', async (url) => {
+    const response = await server.inject({ method: 'POST', url });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('AUTH_REQUIRED');
+  });
+
   it('rejects a bearer-token request with TOKEN_AUTH_DISABLED when no TokenService is wired', async () => {
     // This suite mounts createServer without a neo4jService, so the
     // TokenService is never constructed. Bearer-token validation thus
@@ -202,6 +224,28 @@ describe('require-auth preHandler — auth enabled', () => {
     });
     expect(response.statusCode).toBe(503);
     expect(response.json().error.code).toBe('TOKEN_AUTH_DISABLED');
+  });
+});
+
+describe('require-auth preHandler — setup mode', () => {
+  let server: FastifyInstance;
+
+  beforeAll(async () => {
+    server = await createServer({ config: enableAuth(), setupMode: true });
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    await server.close();
+  });
+
+  it('does not open the webhook path in setup mode', async () => {
+    const response = await server.inject({
+      method: 'POST',
+      url: `/api/triggers/${TRIGGER_ID}/webhook`,
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('SETUP_MODE');
   });
 });
 
