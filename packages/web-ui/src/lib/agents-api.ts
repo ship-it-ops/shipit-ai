@@ -1,6 +1,6 @@
 // Client for the agent platform's API: instance status, the model and tool
-// catalogs, agent definitions (/api/agents) and runs (/api/runs). Types mirror
-// what api-server returns; see packages/agents and packages/api-server/src/routes.
+// catalogs, agent definitions (/api/agents), runs (/api/runs) and triggers
+// (/api/triggers). Types mirror what api-server returns; see packages/agents and packages/api-server/src/routes.
 import { fetchApi } from './api';
 import { clientConfig } from './client-config';
 
@@ -251,6 +251,48 @@ export interface StartRunInput {
   draft?: boolean;
 }
 
+// ── Triggers ─────────────────────────────────────────────────────────────
+
+export type TriggerKind = 'schedule' | 'webhook' | 'run_completed';
+
+export type WritePolicy = 'as_granted' | 'always_ask';
+
+export interface TriggerFiring {
+  triggerId: string;
+  dedupeKey: string;
+  runId: string | null;
+  outcome: 'started' | 'rate_limited' | 'loop_blocked' | 'skipped';
+  detail: string;
+  firedAt: string;
+}
+
+export interface Trigger {
+  id: string;
+  targetId: string;
+  kind: TriggerKind;
+  config: Record<string, unknown>;
+  inputTemplate: string | null;
+  writePolicy: WritePolicy;
+  enabled: boolean;
+  hasSecret: boolean;
+  revision: number;
+  webhookPath: string | null;
+  /** In the list only. */
+  lastFiring?: TriggerFiring | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TriggerInput {
+  kind: TriggerKind;
+  config: Record<string, unknown>;
+  inputTemplate?: string | null;
+  writePolicy?: WritePolicy;
+  enabled?: boolean;
+}
+
 // ── Errors ───────────────────────────────────────────────────────────────
 
 export interface ApiIssue {
@@ -395,3 +437,37 @@ export const cancelRun = (id: string) =>
 
 /** The live stream's URL; see run-stream.ts. */
 export const runStreamUrl = (id: string) => `${API_URL}/api/runs/${encodeURIComponent(id)}/stream`;
+
+export const listTriggers = (targetId: string) =>
+  request<{ items: Trigger[] }>(`/api/triggers${query({ targetId })}`);
+
+/** The answer for a webhook trigger carries its secret, which is not readable again. */
+export const createTrigger = (targetId: string, input: TriggerInput) =>
+  request<Trigger & { secret?: string }>('/api/triggers', {
+    method: 'POST',
+    body: { targetId, ...input },
+  });
+
+export const updateTrigger = (
+  id: string,
+  revision: number,
+  patch: Partial<Omit<TriggerInput, 'kind'>>,
+) =>
+  request<Trigger>(`/api/triggers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: patch,
+    ifMatch: revision,
+  });
+
+export const deleteTrigger = (id: string, revision: number) =>
+  request<void>(`/api/triggers/${encodeURIComponent(id)}`, { method: 'DELETE', ifMatch: revision });
+
+export const rotateTriggerSecret = (id: string, revision: number) =>
+  request<Trigger & { secret: string }>(`/api/triggers/${encodeURIComponent(id)}/rotate-secret`, {
+    method: 'POST',
+    ifMatch: revision,
+  });
+
+/** Where a sender delivers; null for a trigger that is not a webhook. */
+export const webhookUrl = (trigger: Trigger) =>
+  trigger.webhookPath === null ? null : `${API_URL}${trigger.webhookPath}`;

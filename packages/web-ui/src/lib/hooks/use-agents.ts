@@ -11,6 +11,7 @@ import {
   listAgents,
   listAgentVersions,
   listRuns,
+  listTriggers,
   type RunStatus,
 } from '@/lib/agents-api';
 
@@ -62,6 +63,15 @@ export function useAgentVersions(id: string | null) {
     queryKey: ['agents', 'versions', id],
     queryFn: () => listAgentVersions(id!),
     enabled: id !== null,
+    select: (data) => data.items,
+  });
+}
+
+export function useTriggers(agentId: string | null) {
+  return useQuery({
+    queryKey: ['triggers', 'list', agentId],
+    queryFn: () => listTriggers(agentId!),
+    enabled: agentId !== null,
     select: (data) => data.items,
   });
 }

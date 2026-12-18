@@ -3,15 +3,21 @@ import {
   AgentApiError,
   archiveAgent,
   cancelRun,
+  deleteTrigger,
   fetchAiStatus,
   getAgent,
   getRunMessages,
   listRuns,
   publishAgent,
+  rotateTriggerSecret,
   sendRunMessage,
   startRun,
   updateAgent,
+  updateTrigger,
+  webhookUrl,
+  type Trigger,
 } from './agents-api';
+import { clientConfig } from './client-config';
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -177,5 +183,31 @@ describe('agents API client', () => {
     await cancelRun('r1');
     expect(lastCall().url).toMatch(/\/api\/runs\/r1\/cancel$/);
     expect(lastCall().init.method).toBe('POST');
+  });
+
+  it('sends If-Match with a trigger update, delete and secret replacement', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ id: 't1', revision: 3 }));
+    await updateTrigger('t1', 2, { enabled: false });
+    expect(lastCall().url).toMatch(/\/api\/triggers\/t1$/);
+    expect(lastCall().init.method).toBe('PUT');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"2"');
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ enabled: false });
+
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteTrigger('t1', 3);
+    expect(lastCall().init.method).toBe('DELETE');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"3"');
+
+    vi.mocked(fetch).mockResolvedValue(json({ id: 't1', revision: 4, secret: 's' }));
+    await rotateTriggerSecret('t1', 3);
+    expect(lastCall().url).toMatch(/\/api\/triggers\/t1\/rotate-secret$/);
+    expect(lastCall().init.method).toBe('POST');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"3"');
+  });
+
+  it('builds the webhook URL from the API base', () => {
+    const trigger = { webhookPath: '/api/triggers/t1/webhook' } as Trigger;
+    expect(webhookUrl(trigger)).toBe(`${clientConfig.api.url}/api/triggers/t1/webhook`);
+    expect(webhookUrl({ webhookPath: null } as Trigger)).toBeNull();
   });
 });

@@ -33,6 +33,7 @@ import { hasCapability, useCurrentUser } from '@/lib/current-user';
 import { useAgent, useAgentVersions, useModels, useTools } from '@/lib/hooks/use-agents';
 import { AgentForm, newAgentValue, type AgentFormValue } from './agent-form';
 import { AgentRuns, AgentVersions } from './agent-tabs';
+import { AgentTriggers } from './agent-triggers';
 import { PublishDialog } from './publish-dialog';
 
 function formValueOf(agent: Agent): AgentFormValue {
@@ -340,12 +341,18 @@ function EditorBody({
             <Tabs defaultValue="definition" variant="pill">
               <TabsList className="w-fit">
                 <Tab value="definition">Definition</Tab>
+                {canWrite && <Tab value="triggers">Triggers</Tab>}
                 <Tab value="runs">Runs</Tab>
                 <Tab value="versions">Versions</Tab>
               </TabsList>
               <TabsContent value="definition" className="mt-4">
                 {form}
               </TabsContent>
+              {canWrite && (
+                <TabsContent value="triggers" className="mt-4">
+                  <AgentTriggers agent={base} />
+                </TabsContent>
+              )}
               <TabsContent value="runs" className="mt-4">
                 <AgentRuns agentId={base.id} />
               </TabsContent>
