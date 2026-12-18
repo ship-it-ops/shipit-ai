@@ -477,6 +477,11 @@ export const rotateTriggerSecret = (id: string, revision: number) =>
     ifMatch: revision,
   });
 
-/** Where a sender delivers; null for a trigger that is not a webhook. */
+/**
+ * Where a sender delivers, as an absolute URL; null for a trigger that is not a webhook.
+ * A production build's API base is relative (same origin), so it resolves against the page.
+ */
 export const webhookUrl = (trigger: Trigger) =>
-  trigger.webhookPath === null ? null : `${API_URL}${trigger.webhookPath}`;
+  trigger.webhookPath === null
+    ? null
+    : new URL(`${API_URL}${trigger.webhookPath}`, window.location.origin).toString();

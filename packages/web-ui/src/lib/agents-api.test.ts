@@ -220,4 +220,20 @@ describe('agents API client', () => {
     expect(webhookUrl(trigger)).toBe(`${clientConfig.api.url}/api/triggers/t1/webhook`);
     expect(webhookUrl({ webhookPath: null } as Trigger)).toBeNull();
   });
+
+  it('builds an absolute webhook URL when the API base is relative', async () => {
+    // What a production image is built with: `/api` normalises to an empty base.
+    vi.stubEnv('NEXT_PUBLIC_SHIPIT_API_URL', '/api');
+    vi.resetModules();
+    try {
+      const fresh = await import('./agents-api');
+      const { clientConfig: built } = await import('./client-config');
+      expect(built.api.url).toBe('');
+      const trigger = { webhookPath: '/api/triggers/t1/webhook' } as Trigger;
+      expect(fresh.webhookUrl(trigger)).toBe(`${window.location.origin}/api/triggers/t1/webhook`);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
 });
