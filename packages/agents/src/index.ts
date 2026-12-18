@@ -57,8 +57,15 @@ export type {
 } from './run-store.js';
 export { resolveTools } from './tools.js';
 export type { ResolvedTool, ToolDescriptor } from './tools.js';
-export { AGENT_RUNS_QUEUE, RUN_EVENTS_CHANNEL, RUNNER_HEARTBEAT_KEY } from './queues.js';
-export type { RunEvent, RunJob } from './queues.js';
+export {
+  AGENT_RUNS_QUEUE,
+  AGENT_SCHEDULES_QUEUE,
+  RUN_EVENTS_CHANNEL,
+  RUNNER_HEARTBEAT_KEY,
+  TRIGGERS_CHANGED_CHANNEL,
+  schedulerIdFor,
+} from './queues.js';
+export type { RunEvent, RunJob, ScheduleJob } from './queues.js';
 export { RunQueue, parseRedisUrl, setUpBeforeClose } from './run-queue.js';
 export type { RunQueueOptions } from './run-queue.js';
 export { MAX_INPUT_JSON, MAX_INPUT_TEXT, openingMessage, storedInput } from './run-input.js';

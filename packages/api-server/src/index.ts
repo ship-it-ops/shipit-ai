@@ -35,6 +35,9 @@ import {
   RunStore,
   SecretBox,
   PLATFORM_KEY_ENV,
+  TRIGGERS_CHANGED_CHANNEL,
+  TriggerFirer,
+  TriggerStore,
   createDb,
   createPool,
   type Db,
@@ -463,6 +466,28 @@ async function main() {
     config.ai.enabled && agentDb && config.backend.redis.url
       ? new RunQueue({ redisUrl: config.backend.redis.url })
       : undefined;
+  // Triggers start runs, so they need what runs need: the database and the queue.
+  const triggerStore = agentDb && runQueue ? new TriggerStore(agentDb) : undefined;
+  const triggerFirer =
+    agentDb && runQueue
+      ? new TriggerFirer({
+          db: agentDb,
+          queue: runQueue,
+          models: config.ai.models,
+          maxRunsPerHour: config.ai.triggers.maxRunsPerHour,
+          maxChainDepth: config.ai.triggers.maxChainDepth,
+          log: (message) => console.warn(message),
+        })
+      : undefined;
+  // The runner also reconciles schedules on a timer, so a lost message only delays it.
+  const triggerRedis = runStoreRedis;
+  const notifyTriggersChanged = triggerRedis
+    ? () => {
+        triggerRedis.publish(TRIGGERS_CHANGED_CHANNEL, '1').catch((err: Error) => {
+          console.warn(`Could not tell the runner that triggers changed: ${err.message}`);
+        });
+      }
+    : undefined;
   // Live run updates: one subscriber connection (a subscribed ioredis client
   // can do nothing else) fanned out to every open /api/runs/:id/stream.
   let runEventsSubscriber: Redis | null = null;
@@ -581,6 +606,10 @@ async function main() {
     runStore: agentDb ? new RunStore(agentDb) : undefined,
     runQueue,
     runEvents,
+    triggerStore,
+    triggerFirer,
+    secretBox,
+    notifyTriggersChanged,
     aiStatus,
     knowledgeStatus,
     knowledgeStore: knowledgeStore ?? undefined,

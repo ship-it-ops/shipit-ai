@@ -10,6 +10,19 @@ export interface RunJob {
   runId: string;
 }
 
+/** BullMQ queue the job schedulers of schedule triggers put their jobs on. */
+export const AGENT_SCHEDULES_QUEUE = 'shipit-agent-schedules';
+
+export interface ScheduleJob {
+  triggerId: string;
+}
+
+/** Redis pub/sub channel: the api-server says here that schedule triggers changed. */
+export const TRIGGERS_CHANGED_CHANNEL = 'shipit-triggers-changed';
+
+/** The BullMQ job scheduler id of a schedule trigger. */
+export const schedulerIdFor = (triggerId: string): string => `trigger~${triggerId}`;
+
 /** Redis pub/sub channel: the runner announces each write to a run here. */
 export const RUN_EVENTS_CHANNEL = 'shipit-run-events';
 

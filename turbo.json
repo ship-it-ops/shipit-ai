@@ -13,7 +13,8 @@
       "passThroughEnv": [
         "GOOGLE_CLOUD_PROJECT",
         "GOOGLE_CLOUD_LOCATION",
-        "GOOGLE_APPLICATION_CREDENTIALS"
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SHIPIT_AGENT_PLATFORM_KEY"
       ]
     },
     "test": {
