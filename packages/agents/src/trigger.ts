@@ -20,7 +20,8 @@ function isTimeZone(timeZone: string): boolean {
 function isCron(cron: string, tz: string): boolean {
   if (cron.trim().split(/\s+/).length !== 5) return false;
   try {
-    cronParser.parseExpression(cron, { tz });
+    // next() throws for a date that never comes, such as 31 February.
+    cronParser.parseExpression(cron, { tz }).next();
     return true;
   } catch {
     return false;
@@ -81,7 +82,14 @@ export type ParseTriggerResult =
   { ok: true; trigger: TriggerDraft } | { ok: false; issues: TriggerIssue[] };
 
 const commonShape = {
-  inputTemplate: z.string().max(MAX_INPUT_TEMPLATE).nullable().default(null),
+  inputTemplate: z
+    .string()
+    .max(MAX_INPUT_TEMPLATE)
+    .refine((template) => template.trim() !== '', {
+      message: 'A template cannot be blank; leave it out to use the default.',
+    })
+    .nullable()
+    .default(null),
   writePolicy: z.enum(['as_granted', 'always_ask']).optional(),
   enabled: z.boolean().default(true),
 };

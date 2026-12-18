@@ -4,6 +4,8 @@
 export interface RenderedTemplate {
   value: unknown;
   usedPlaceholder: boolean;
+  /** The interpolated text passed maxLength; value is the text up to where rendering stopped. */
+  overLimit?: true;
 }
 
 const PLACEHOLDER = /\{\{\s*([^{}\s]+)\s*\}\}/g;
@@ -26,13 +28,27 @@ function asText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-export function renderTemplate(template: string, state: Record<string, unknown>): RenderedTemplate {
+export function renderTemplate(
+  template: string,
+  state: Record<string, unknown>,
+  { maxLength = Infinity }: { maxLength?: number } = {},
+): RenderedTemplate {
   const whole = ONE_PLACEHOLDER.exec(template);
   if (whole) return { value: lookup(state, whole[1]!) ?? null, usedPlaceholder: true };
-  let usedPlaceholder = false;
-  const value = template.replace(PLACEHOLDER, (_match, path: string) => {
-    usedPlaceholder = true;
-    return asText(lookup(state, path));
-  });
+
+  const placeholders = [...template.matchAll(PLACEHOLDER)];
+  const usedPlaceholder = placeholders.length > 0;
+  let value = '';
+  let end = 0;
+  // Checked as the text grows: a repeated placeholder multiplies its input.
+  for (const match of placeholders) {
+    value += template.slice(end, match.index);
+    if (value.length > maxLength) return { value, usedPlaceholder, overLimit: true };
+    value += asText(lookup(state, match[1]!));
+    if (value.length > maxLength) return { value, usedPlaceholder, overLimit: true };
+    end = match.index + match[0].length;
+  }
+  value += template.slice(end);
+  if (value.length > maxLength) return { value, usedPlaceholder, overLimit: true };
   return { value, usedPlaceholder };
 }

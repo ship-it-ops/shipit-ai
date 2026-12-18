@@ -44,9 +44,14 @@ describe('parseTriggerDraft', () => {
     ['61 * * * *', 'config.cron'],
     ['* * * * * *', 'config.cron'], // six fields: seconds are not offered
     ['every monday', 'config.cron'],
+    ['0 0 31 2,4 *', 'config.cron'], // parses, but no date ever matches
   ])('rejects a cron BullMQ cannot run: %s', (cron, path) => {
     const result = parseTriggerDraft({ kind: 'schedule', config: { cron } });
     expect(!result.ok && result.issues[0]!.path).toBe(path);
+  });
+
+  it('accepts a cron that only fires in leap years', () => {
+    expect(parseTriggerDraft({ kind: 'schedule', config: { cron: '0 0 29 2 *' } }).ok).toBe(true);
   });
 
   it('rejects an unknown time zone', () => {
@@ -61,6 +66,19 @@ describe('parseTriggerDraft', () => {
   it('rejects an unknown key', () => {
     expect(issuePaths({ kind: 'webhook', config: { extra: 1 } })).toEqual(['config.extra']);
     expect(issuePaths({ kind: 'webhook', config: {}, extra: 1 })).toEqual(['extra']);
+    expect(issuePaths({ kind: 'schedule', config: { cron: '0 9 * * 1', extra: 1 } })).toEqual([
+      'config.extra',
+    ]);
+    expect(issuePaths({ kind: 'run_completed', config: { sourceId: AGENT_ID, extra: 1 } })).toEqual(
+      ['config.extra'],
+    );
+  });
+
+  it('rejects a blank template', () => {
+    for (const inputTemplate of ['', '  \n\t ']) {
+      expect(issuePaths({ kind: 'webhook', config: {}, inputTemplate })).toEqual(['inputTemplate']);
+    }
+    expect(parseTriggerDraft({ kind: 'webhook', config: {}, inputTemplate: null }).ok).toBe(true);
   });
 
   it('rejects a template over 20,000 characters', () => {

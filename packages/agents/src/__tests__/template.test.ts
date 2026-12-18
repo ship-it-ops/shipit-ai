@@ -42,4 +42,29 @@ describe('renderTemplate', () => {
     expect(renderTemplate('{{ constructor }}', state).value).toBeNull();
     expect(renderTemplate('{{ items.length }}', state).value).toBeNull();
   });
+
+  it('stops rendering once the text passes maxLength', () => {
+    let reads = 0;
+    const state = {
+      get body() {
+        reads += 1;
+        return 'x'.repeat(1_000);
+      },
+    };
+    const result = renderTemplate('{{ body }}'.repeat(1_000), state, { maxLength: 5_000 });
+    expect(result).toEqual({ value: 'x'.repeat(6_000), usedPlaceholder: true, overLimit: true });
+    expect(reads).toBe(6);
+  });
+
+  it('counts the text around placeholders against maxLength', () => {
+    expect(renderTemplate('{{ a }}tail', { a: 'x' }, { maxLength: 3 }).overLimit).toBe(true);
+    expect(renderTemplate('plain text', {}, { maxLength: 3 }).overLimit).toBe(true);
+  });
+
+  it('does not report overLimit when the text fits', () => {
+    expect(renderTemplate('a {{ b }}', { b: 'cd' }, { maxLength: 4 })).toStrictEqual({
+      value: 'a cd',
+      usedPlaceholder: true,
+    });
+  });
 });
