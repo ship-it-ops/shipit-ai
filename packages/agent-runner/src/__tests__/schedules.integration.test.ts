@@ -139,6 +139,21 @@ describe.skipIf(!REDIS_URL)('Schedules — Redis', () => {
     expect(Date.parse(firedAt)).toBeLessThanOrEqual(Date.now());
   });
 
+  it('gives the time the schedule was due, not when the job ran', async () => {
+    build();
+    // As a scheduler makes its jobs: added some time before the tick, delayed until it.
+    // This tick is a minute past, so the job runs at once, well after it was due.
+    const due = Date.now() - 60_000;
+
+    await queue!.add('fire', { triggerId: 'trigger-d' }, { timestamp: due - 5_000, delay: 5_000 });
+
+    await waitFor(
+      async () => firer.calls.length,
+      (n) => n === 1,
+    );
+    expect(firer.calls[0]!.state).toEqual({ schedule: { firedAt: new Date(due).toISOString() } });
+  });
+
   it('retries a job whose run could not be queued', async () => {
     build();
     firer.answers.push({ outcome: 'queue_unavailable' });

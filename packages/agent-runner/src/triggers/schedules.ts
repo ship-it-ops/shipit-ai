@@ -189,10 +189,13 @@ export class Schedules {
    */
   private async fire(job: Job<ScheduleJob>): Promise<void> {
     const { triggerId } = job.data;
+    // The tick the job was made for (added, then delayed until it), not when a
+    // worker got to it: a retry or a runner restart runs it later.
+    const firedAt = new Date(job.timestamp + (job.opts.delay ?? 0)).toISOString();
     const result = await this.opts.firer.fire({
       triggerId,
       dedupeKey: job.id!,
-      state: { schedule: { firedAt: new Date().toISOString() } },
+      state: { schedule: { firedAt } },
     });
     switch (result.outcome) {
       case 'started':
