@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   fetchAiStatus,
   fetchModels,
@@ -85,6 +85,8 @@ export function useRuns(filters: {
   return useQuery({
     queryKey: ['runs', 'list', filters],
     queryFn: () => listRuns(filters),
+    // Paging and filtering keep the rows on screen until the next ones arrive.
+    placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   });
 }

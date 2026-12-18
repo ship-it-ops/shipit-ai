@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'vitest-axe';
 import { renderWithQuery } from '@/test/render-with-query';
@@ -20,16 +20,19 @@ vi.mock('@ship-it-ui/ui', async (importOriginal) => {
       options,
       value,
       onValueChange,
+      disabled,
       'aria-label': ariaLabel,
     }: {
       options: Array<{ value: string; label: string }>;
       value?: string;
       onValueChange?: (v: string) => void;
+      disabled?: boolean;
       'aria-label'?: string;
     }) => (
       <select
         aria-label={ariaLabel}
         value={value}
+        disabled={disabled}
         onChange={(e) => onValueChange?.(e.target.value)}
       >
         {options.map((o) => (
@@ -162,6 +165,37 @@ describe('RunsList', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('0 of 0')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument();
+  });
+
+  it('says when no run has the chosen status', async () => {
+    vi.mocked(listRuns).mockImplementation(async ({ status } = {}) =>
+      page(status ? [] : [run({})]),
+    );
+    renderWithQuery(<RunsList />);
+    await screen.findByRole('link', { name: 'Triage' });
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'failed');
+    expect(await screen.findByText('No failed runs')).toBeInTheDocument();
+    expect(screen.getByText('Choose All to see every run.')).toBeInTheDocument();
+    expect(screen.queryByText('No runs yet')).not.toBeInTheDocument();
+  });
+
+  it('keeps the rows on screen while the next page loads', async () => {
+    let arrive = (_: ReturnType<typeof page>) => {};
+    vi.mocked(listRuns)
+      .mockResolvedValueOnce(page([run({})], 120))
+      .mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve)));
+    renderWithQuery(<RunsList />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/ai/runs/r1');
+    expect(screen.getByText('1–50 of 120')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Status' })).toBeDisabled();
+
+    await act(async () => arrive(page([run({ id: 'r51' })], 120)));
+    expect(await screen.findByText('51–100 of 120')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/ai/runs/r51');
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
   });
 
   it('has no accessibility violations', async () => {

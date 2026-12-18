@@ -30,6 +30,14 @@ export function RunsList() {
     limit: PAGE_SIZE,
     offset,
   });
+  // The rows of the last page stay up while another loads; the range and the
+  // empty state describe those rows, not the ones asked for.
+  const loading = runs.isPlaceholderData;
+  const [shown, setShown] = useState({ status, offset });
+  if (!loading && (shown.status !== status || shown.offset !== offset)) {
+    setShown({ status, offset });
+  }
+  const filtered = STATUS_OPTIONS.find((o) => o.value === shown.status && o.value !== 'all');
   // Archived agents too: their runs are still listed.
   const agents = useAgents({ includeArchived: true, limit: 200 });
   const names = new Map(agents.data?.items.map((a) => [a.id, a.name]));
@@ -37,7 +45,7 @@ export function RunsList() {
   const total = runs.data?.total ?? 0;
   // Under a status filter the total can shrink past the page on screen.
   const lastOffset = Math.max(0, Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE);
-  if (runs.data && offset > lastOffset) setOffset(lastOffset);
+  if (runs.data && !loading && offset > lastOffset) setOffset(lastOffset);
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6 p-6">
@@ -51,6 +59,7 @@ export function RunsList() {
         <Select
           aria-label="Status"
           value={status}
+          disabled={loading}
           options={STATUS_OPTIONS}
           onValueChange={(value) => {
             setStatus(value as RunStatus | 'all');
@@ -109,8 +118,12 @@ export function RunsList() {
           emptyState={
             <EmptyState
               icon={<IconGlyph name="activity" />}
-              title="No runs yet"
-              description="Runs of every agent show here, whatever started them."
+              title={filtered ? `No ${filtered.label.toLowerCase()} runs` : 'No runs yet'}
+              description={
+                filtered
+                  ? 'Choose All to see every run.'
+                  : 'Runs of every agent show here, whatever started them.'
+              }
             />
           }
         />
@@ -119,12 +132,12 @@ export function RunsList() {
       {total > 0 && (
         <nav aria-label="Pages" className="flex items-center justify-end gap-3">
           <span className="text-text-muted text-[12px]">
-            {offset + 1}–{Math.min(offset + PAGE_SIZE, total)} of {total}
+            {shown.offset + 1}–{Math.min(shown.offset + PAGE_SIZE, total)} of {total}
           </span>
           <Button
             variant="outline"
             size="sm"
-            disabled={offset === 0}
+            disabled={loading || offset === 0}
             onClick={() => setOffset(offset - PAGE_SIZE)}
           >
             Previous
@@ -132,7 +145,7 @@ export function RunsList() {
           <Button
             variant="outline"
             size="sm"
-            disabled={offset + PAGE_SIZE >= total}
+            disabled={loading || offset + PAGE_SIZE >= total}
             onClick={() => setOffset(offset + PAGE_SIZE)}
           >
             Next

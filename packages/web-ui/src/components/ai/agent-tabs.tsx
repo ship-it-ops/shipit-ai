@@ -112,7 +112,7 @@ export function AgentRuns({ agentId }: { agentId: string }) {
         <EmptyState
           icon={<IconGlyph name="activity" />}
           title="No runs yet"
-          description="Runs from the test panel, Ask and the API show here."
+          description="Runs from the test panel, Ask, the API and this agent's triggers show here."
         />
       }
     />
