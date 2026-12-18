@@ -18,6 +18,7 @@ import {
   type TriggerFirer,
   type TriggerRecord,
   type TriggerStore,
+  type UpdateTriggerPatch,
 } from '@shipit-ai/agents';
 import { requireCapability } from '../middleware/require-auth.js';
 import { blockingChecks, type AiCheck } from '../services/ai/ai-status-service.js';
@@ -271,22 +272,26 @@ const triggersRoutes: FastifyPluginAsync = async (server) => {
         ...body,
       });
       if (!parsed.ok) return invalidIssues(reply, parsed.issues);
-      const target = await liveAgent(ctx.agents, stored.targetId);
-      if (!target) return noSuchAgent(reply, stored.targetId);
+      // Turning a trigger off must work even when its agent has been archived.
+      if (parsed.trigger.enabled && !(await liveAgent(ctx.agents, stored.targetId))) {
+        return noSuchAgent(reply, stored.targetId);
+      }
       // Only a new config has its source looked up: a trigger whose source has
       // since been archived must still be possible to turn off or edit.
       const trigger =
         'config' in body
-          ? await checkSource(reply, ctx.agents, target.id, parsed.trigger)
+          ? await checkSource(reply, ctx.agents, stored.targetId, parsed.trigger)
           : parsed.trigger;
       if (!trigger) return reply;
-      const { config, inputTemplate, writePolicy, enabled } = trigger;
-      const updated = await ctx.triggers.update(
-        stored.id,
-        expected,
-        { config, inputTemplate, writePolicy, enabled },
-        actorOf(request),
-      );
+      // Only what the request names: writing the rest back from the read above
+      // would undo a change made since, such as the trigger being turned off.
+      const patch: UpdateTriggerPatch = {
+        ...('config' in body && { config: trigger.config }),
+        ...('inputTemplate' in body && { inputTemplate: trigger.inputTemplate }),
+        ...('writePolicy' in body && { writePolicy: trigger.writePolicy }),
+        ...('enabled' in body && { enabled: trigger.enabled }),
+      };
+      const updated = await ctx.triggers.update(stored.id, expected, patch, actorOf(request));
       notifyIfSchedule(updated);
       setEtag(reply, updated);
       return view(updated);

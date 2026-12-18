@@ -486,6 +486,64 @@ describe.skipIf(!DATABASE_TEST_URL)('triggers routes — Postgres integration', 
       await broken.close();
     });
 
+    it('can turn off a trigger whose own agent was archived', async () => {
+      const agent = await newAgent();
+      const { id } = (await post(schedule(agent.id))).json();
+      // The archive goes through, the triggers stay on.
+      const failing = new TriggerStore(database.db);
+      failing.disableForTarget = async () => {
+        throw new Error('connection terminated');
+      };
+      const broken = await createServer({
+        config: makeTestConfig(),
+        ...options(),
+        triggerStore: failing,
+      });
+      await broken.inject({ method: 'DELETE', url: `/api/agents/${agent.id}` });
+      await broken.close();
+      expect(await triggers.get(id)).toMatchObject({ enabled: true });
+
+      for (const payload of [{ enabled: true }, { inputTemplate: 'Still on' }]) {
+        const res = await put(id, payload);
+        expect([res.statusCode, res.json().error.code]).toEqual([404, 'NOT_FOUND']);
+      }
+      const off = await put(id, { enabled: false });
+      expect(off.statusCode).toBe(200);
+      expect(await triggers.get(id)).toMatchObject({ enabled: false, revision: 2 });
+      expect((await put(id, { enabled: true })).statusCode).toBe(404);
+    });
+
+    it('changes only the fields the request names', async () => {
+      const agent = await newAgent();
+      const before = (await post(schedule(agent.id))).json();
+      const patches: unknown[] = [];
+      const recording = new TriggerStore(database.db);
+      const update = recording.update.bind(recording);
+      recording.update = async (id, expected, patch, actor) => {
+        patches.push(patch);
+        return update(id, expected, patch, actor);
+      };
+      const watched = await createServer({
+        config: makeTestConfig(),
+        ...options(),
+        triggerStore: recording,
+      });
+      const res = await watched.inject({
+        method: 'PUT',
+        url: `/api/triggers/${before.id}`,
+        payload: { inputTemplate: 'x' },
+      });
+      await watched.close();
+      expect(res.statusCode).toBe(200);
+      expect(patches).toStrictEqual([{ inputTemplate: 'x' }]);
+      expect(await triggers.get(before.id)).toMatchObject({
+        inputTemplate: 'x',
+        enabled: before.enabled,
+        config: before.config,
+        writePolicy: before.writePolicy,
+      });
+    });
+
     it('answers 503 with the failing checks when the database is missing', async () => {
       status = NO_DATABASE;
       const bare = await createServer({ config: makeTestConfig(), aiStatus });
