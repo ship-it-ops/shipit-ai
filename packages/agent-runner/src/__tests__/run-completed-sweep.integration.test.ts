@@ -316,6 +316,37 @@ describe.skipIf(!DATABASE_TEST_URL)('RunCompletedSweep — Postgres integration'
     expect(most).toBe(1);
   });
 
+  it('stops firing pairs once stopped', async () => {
+    await follow();
+    for (let i = 0; i < 3; i++) await finishedRunOf(agentA, 'succeeded');
+    const due = await triggers.dueRunCompletions(100);
+    expect(due).toHaveLength(3);
+    const fired: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let started!: () => void;
+    const firstStarted = new Promise<void>((resolve) => (started = resolve));
+    sweep = build({
+      firer: {
+        fire: async (request: FireRequest) => {
+          fired.push(request.sourceRunId!);
+          started();
+          await gate;
+          return { outcome: 'duplicate' };
+        },
+      },
+    });
+
+    const sweeping = sweep.sweep();
+    await firstStarted;
+    sweep.stop();
+    release();
+    await sweeping;
+
+    // The pair in flight finishes; the other two wait for the next runner.
+    expect(fired).toEqual([due[0]!.runId]);
+  });
+
   it('sweeps on its timer until stopped, and lets a sweep in flight finish', async () => {
     let reads = 0;
     let finished = 0;

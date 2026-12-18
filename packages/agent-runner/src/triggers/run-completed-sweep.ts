@@ -34,7 +34,7 @@ export class RunCompletedSweep {
     void this.sweep();
   }
 
-  /** No sweep begins after this; one in flight still finishes (see settled()). */
+  /** No sweep begins after this; one in flight finishes the pair it is firing (see settled()). */
   stop(): void {
     this.stopped = true;
     clearInterval(this.timer);
@@ -74,6 +74,8 @@ export class RunCompletedSweep {
       return;
     }
     for (const { triggerId, runId } of due) {
+      // Shutting down: the rest stay due for the next runner.
+      if (this.stopped) break;
       const pair = `run-completed trigger ${triggerId}, run ${runId}`;
       try {
         await this.fire(triggerId, runId, pair);
