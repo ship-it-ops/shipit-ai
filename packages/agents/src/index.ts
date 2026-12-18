@@ -61,3 +61,23 @@ export { AGENT_RUNS_QUEUE, RUN_EVENTS_CHANNEL, RUNNER_HEARTBEAT_KEY } from './qu
 export type { RunEvent, RunJob } from './queues.js';
 export { RunQueue, parseRedisUrl, setUpBeforeClose } from './run-queue.js';
 export type { RunQueueOptions } from './run-queue.js';
+export { MAX_INPUT_JSON, MAX_INPUT_TEXT, openingMessage, storedInput } from './run-input.js';
+export type { RunInput } from './run-input.js';
+export { renderTemplate } from './template.js';
+export type { RenderedTemplate } from './template.js';
+export {
+  MAX_INPUT_TEMPLATE,
+  TRIGGER_KINDS,
+  defaultWritePolicy,
+  parseTriggerDraft,
+} from './trigger.js';
+export type {
+  ParseTriggerResult,
+  RunCompletedConfig,
+  ScheduleConfig,
+  TriggerConfig,
+  TriggerDraft,
+  TriggerIssue,
+  TriggerKind,
+  WebhookConfig,
+} from './trigger.js';
