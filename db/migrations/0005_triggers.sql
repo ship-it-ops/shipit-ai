@@ -45,9 +45,20 @@ CREATE TABLE trigger_firings (
 );
 
 CREATE INDEX trigger_firings_trigger_fired_idx ON trigger_firings (trigger_id, fired_at DESC);
+-- Finds the firings of a deleted run, to clear their run_id.
+CREATE INDEX trigger_firings_run_idx ON trigger_firings (run_id) WHERE run_id IS NOT NULL;
 
 -- A run started because another run finished points at that run. This is a
 -- chain, not a parent and child: parent_run_id and depth stay for agent-as-tool.
-ALTER TABLE runs ADD COLUMN source_run_id uuid REFERENCES runs (id);
+-- A chained run outlives its source: deleting the source (retention) clears the
+-- link and keeps chain_depth.
+ALTER TABLE runs ADD COLUMN source_run_id uuid REFERENCES runs (id) ON DELETE SET NULL;
 ALTER TABLE runs ADD COLUMN chain_depth integer NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD CONSTRAINT runs_chain_depth_nonnegative CHECK (chain_depth >= 0);
+
+-- Runs are deleted from here on (the firer drops a run it could not queue; retention
+-- later), and each delete checks the runs that point at it: 0003 left these to now.
+-- Finds the runs chained to a deleted run, to clear their source_run_id.
+CREATE INDEX runs_source_run_idx ON runs (source_run_id) WHERE source_run_id IS NOT NULL;
+-- Finds a child run that still names a deleted run as its parent.
+CREATE INDEX runs_parent_run_idx ON runs (parent_run_id) WHERE parent_run_id IS NOT NULL;

@@ -133,6 +133,17 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     expect(c.chainDepth).toBe(2);
   });
 
+  it('keeps a chained run when its source run is deleted', async () => {
+    const a = await make();
+    const b = await make({ triggerKind: 'run_completed', sourceRunId: a.id });
+    const c = await make({ triggerKind: 'run_completed', sourceRunId: b.id });
+    // Its messages go with it (ON DELETE CASCADE); the chained run must not block the delete.
+    await database.db.query('DELETE FROM runs WHERE id = $1', [b.id]);
+    expect(await runs.get(b.id)).toBeNull();
+    expect(await runs.get(c.id)).toMatchObject({ id: c.id, sourceRunId: null, chainDepth: 2 });
+    expect(await runs.get(a.id)).toMatchObject({ id: a.id });
+  });
+
   it('refuses a source run that does not exist', async () => {
     await expect(make({ sourceRunId: randomUUID() })).rejects.toBeInstanceOf(RunNotFoundError);
   });
