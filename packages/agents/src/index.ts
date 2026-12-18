@@ -82,3 +82,15 @@ export type {
   WebhookConfig,
 } from './trigger.js';
 export { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from './secret-box.js';
+export {
+  TriggerNotFoundError,
+  TriggerStore,
+  TriggerVersionConflictError,
+} from './trigger-store.js';
+export type {
+  FiringOutcome,
+  TriggerFiringRecord,
+  TriggerRecord,
+  TriggerWithLastFiring,
+  UpdateTriggerPatch,
+} from './trigger-store.js';
