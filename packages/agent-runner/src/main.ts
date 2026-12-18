@@ -14,6 +14,8 @@ import {
   EXPECTED_SCHEMA_VERSION,
   RunQueue,
   RunStore,
+  TriggerFirer,
+  TriggerStore,
 } from '@shipit-ai/agents';
 import { createNeo4jClient } from '@shipit-ai/mcp-server/tools';
 import { loadConfig } from '@shipit-ai/shared';
@@ -24,6 +26,7 @@ import { waitForSchema } from './process/prerequisites.js';
 import { RedisRunEvents } from './process/run-events.js';
 import { RunWorker } from './process/run-worker.js';
 import { graphTools } from './tools/graph-tools.js';
+import { Schedules } from './triggers/schedules.js';
 
 function idle(reason: string): void {
   console.warn(`Agent runner idle: ${reason}.`);
@@ -83,6 +86,23 @@ async function main(): Promise<void> {
     chatIdleMinutes: ai.limits.chatIdleMinutes,
   });
   housekeeping.start();
+  const warn = (message: string) => console.warn(`Agent runner: ${message}`);
+  const firer = new TriggerFirer({
+    db,
+    queue,
+    models: ai.models,
+    maxRunsPerHour: ai.triggers.maxRunsPerHour,
+    maxChainDepth: ai.triggers.maxChainDepth,
+    log: warn,
+  });
+  const schedules = new Schedules({
+    redisUrl: config.backend.redis.url,
+    triggers: new TriggerStore(db),
+    firer,
+    log: warn,
+  });
+  // Never rejects; with Redis down it gives up waiting and keeps trying.
+  await schedules.start();
   console.log(
     `Agent runner ${owner} working (concurrency ${ai.runner.concurrency}, ${ai.models.length} models).`,
   );
@@ -90,6 +110,8 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`Agent runner received ${signal}, shutting down...`);
     try {
+      // First, so no new firing starts a run while the rest shuts down.
+      await schedules.close();
       housekeeping.stop();
       // Waits for runs in progress; a run cut off later resumes on another worker.
       await worker.close();
