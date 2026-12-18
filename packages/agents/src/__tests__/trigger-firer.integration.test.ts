@@ -529,6 +529,42 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
       });
     });
 
+    it('hands a failed source run to a trigger that follows failures', async () => {
+      const b = await makeAgent();
+      const id = await makeTrigger(
+        {
+          kind: 'run_completed',
+          config: { sourceKind: 'agent', sourceId: agentId, on: 'failed' },
+          inputTemplate: null,
+          writePolicy: 'as_granted',
+          enabled: true,
+        },
+        b,
+      );
+      const started = await runs.create({
+        agentId,
+        agentVersion: 1,
+        definition,
+        triggerKind: 'manual',
+        triggeredBy: actor,
+        mode: 'task',
+        input: { text: 'go' },
+        messages: [{ role: 'user', content: 'go' }],
+      });
+      const error = { code: 'TIMEOUT' as const, message: 'The run took longer than 300 seconds.' };
+      const a = (await runs.finish(started.id, { status: 'failed', error }))!;
+
+      const run = (await runs.get(runId(await fireAfter(firer, id, a))))!;
+      // The whole source run, so its error reaches B: its output alone would be null.
+      expect(run.input).toEqual({
+        id: a.id,
+        agentId,
+        status: 'failed',
+        output: null,
+        error,
+      });
+    });
+
     it('blocks an agent that is already in the chain', async () => {
       const b = await makeAgent();
       const aToB = await chainTrigger(agentId, b);

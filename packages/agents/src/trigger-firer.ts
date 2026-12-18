@@ -13,7 +13,7 @@ import {
 import { RunStore, type RunWritePolicy } from './run-store.js';
 import { renderTemplate } from './template.js';
 import { TriggerStore, type FiringOutcome, type TriggerRecord } from './trigger-store.js';
-import type { TriggerKind } from './trigger.js';
+import type { RunCompletedConfig, TriggerKind } from './trigger.js';
 
 export interface FireRequest {
   triggerId: string;
@@ -60,6 +60,17 @@ const DEFAULT_TEMPLATES: Record<TriggerKind, string> = {
   webhook: '{{ body }}',
   run_completed: '{{ run.output }}',
 };
+
+/** The input of a trigger with no template of its own. */
+function defaultTemplate(trigger: TriggerRecord): string {
+  // A failed run's output is null: following failures needs the whole run
+  // (id, agent, status, output, error), so the error reaches the next agent.
+  if (trigger.kind === 'run_completed') {
+    const { on } = trigger.config as RunCompletedConfig;
+    if (on === 'failed' || on === 'any') return '{{ run }}';
+  }
+  return DEFAULT_TEMPLATES[trigger.kind];
+}
 
 const OVER_LIMIT = 'The input is larger than the limit.';
 
@@ -223,7 +234,7 @@ export class TriggerFirer {
       return { ok: false, detail: "The agent's model is no longer offered." };
     }
 
-    const template = trigger.inputTemplate ?? DEFAULT_TEMPLATES[trigger.kind];
+    const template = trigger.inputTemplate ?? defaultTemplate(trigger);
     const rendered = renderTemplate(template, state, { maxLength: MAX_INPUT_JSON });
     if (rendered.overLimit) return { ok: false, detail: OVER_LIMIT };
     const converted = toInput(rendered.value);
