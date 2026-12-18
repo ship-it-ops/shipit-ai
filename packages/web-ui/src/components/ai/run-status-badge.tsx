@@ -16,6 +16,12 @@ const STATUS: Record<
   cancelled: { label: 'Cancelled', variant: 'neutral' },
 };
 
+/** Every status with its label, for a filter. */
+export const RUN_STATUS_OPTIONS = Object.entries(STATUS).map(([value, { label }]) => ({
+  value,
+  label,
+}));
+
 export function RunStatusBadge({ status }: { status: RunStatus }) {
   const s = STATUS[status] ?? { label: status, variant: 'neutral' as const };
   return (

@@ -15,6 +15,7 @@ import type { EventSourceFactory } from '@/lib/run-stream';
 import { buildTranscript, mergeMessages } from '@/lib/transcript';
 import { RunStatusBadge } from './run-status-badge';
 import { RunTranscript } from './run-transcript';
+import { startedByPerson, triggerLabel } from './trigger-label';
 
 function duration(run: Run): string {
   if (!run.startedAt) return 'not started';
@@ -134,8 +135,18 @@ export function RunView({
             <span className="font-mono">v{run.agentVersion}</span>
           )}
         </Fact>
-        <Fact label="Started by">{run.triggeredBy}</Fact>
-        <Fact label="Trigger">{run.triggerKind}</Fact>
+        {startedByPerson(run.triggerKind) && <Fact label="Started by">{run.triggeredBy}</Fact>}
+        <Fact label="Trigger">{triggerLabel(run.triggerKind)}</Fact>
+        {run.sourceRunId && (
+          <Fact label="After run">
+            <Link
+              href={`/ai/runs/${run.sourceRunId}`}
+              className="text-accent font-mono [overflow-wrap:anywhere] hover:underline"
+            >
+              {run.sourceRunId}
+            </Link>
+          </Fact>
+        )}
         <Fact label="Started">{new Date(run.createdAt).toLocaleString()}</Fact>
         <Fact label="Duration">{duration(run)}</Fact>
         <Fact label="Tokens">

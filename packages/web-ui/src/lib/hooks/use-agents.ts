@@ -76,7 +76,12 @@ export function useTriggers(agentId: string | null) {
   });
 }
 
-export function useRuns(filters: { agentId?: string; status?: RunStatus; limit?: number }) {
+export function useRuns(filters: {
+  agentId?: string;
+  status?: RunStatus;
+  limit?: number;
+  offset?: number;
+}) {
   return useQuery({
     queryKey: ['runs', 'list', filters],
     queryFn: () => listRuns(filters),

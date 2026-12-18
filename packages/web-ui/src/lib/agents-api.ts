@@ -163,6 +163,12 @@ export interface Run {
   definition: AgentDefinition;
   triggerKind: string;
   triggeredBy: string;
+  /** The trigger that started it; null for a run by hand or by API. */
+  triggerId: string | null;
+  /** The run a `run_completed` trigger started it after. */
+  sourceRunId: string | null;
+  /** How many runs led to it through such triggers; 0 for the first. */
+  chainDepth: number;
   mode: 'task' | 'chat';
   status: RunStatus;
   input: unknown;
