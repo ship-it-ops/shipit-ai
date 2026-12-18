@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-09-30
-updated: 2026-10-02
+updated: 2026-12-17
 author: claude-session-2026-09-30
 tags: [ai, agents, workflows, mcp, permissions, postgres]
 importance: core
@@ -152,7 +152,13 @@ fixes added migration `0004_agent_usage.sql` (daily token usage by day).
 the agents list, the agent editor (draft save with `If-Match`, publish with a diff, versions,
 runs, archive), the tools-and-permissions matrix, the test panel, Ask on the Graph assistant,
 the run view, and the off-states from `GET /api/ai/status`. Activity, Tools and Workflows
-stay placeholders until their milestones.
+stay placeholders until their milestones. Merged to `main` on 2026-12-13 (pull request #159).
+
+**Milestone 2 (triggers and chaining), plan written 2026-12-17, awaiting owner review:**
+`docs/superpowers/plans/2026-12-17-agents-triggers.md`, on branch `agents-triggers`. Schedules,
+API runs with the `agents:run` token scope, signed inbound webhooks, run B after A, the
+Triggers tab and the Activity run list; migration `0005`. Nothing of it is built. Where it
+stands: [agents-milestone-2-triggers](../status/agents-milestone-2-triggers.md).
 
 ## Related
 
