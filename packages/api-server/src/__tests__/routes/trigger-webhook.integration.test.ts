@@ -1,7 +1,7 @@
 // The inbound webhook against a real Postgres, a real firer and a real secret
 // box: the signature is this route's whole authentication, so what is checked,
 // in what order, and what each refusal looks like are the behaviour under test.
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
@@ -25,7 +25,7 @@ import {
   DATABASE_TEST_URL,
   type TestDatabase,
 } from '@shipit-ai/agents/testing';
-import { createServer } from '../../server.js';
+import { createServer, RATE_LIMIT_PER_ADDRESS_MAX } from '../../server.js';
 import { makeTestConfig, makeTestResolved } from '../test-config.js';
 import type { AiStatus, AiStatusService } from '../../services/ai/ai-status-service.js';
 import type { OidcProvider } from '../../services/auth/oidc-provider.js';
@@ -545,17 +545,56 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
     }
   });
 
+  // A wrong-shaped signature is refused by the handler at once: what matters
+  // in these two tests is who answers, the handler (401) or a limiter (429).
+  // Each uses a server of its own, so earlier requests have not been counted.
+  const CHEAP = { 'x-shipit-signature': 'sha256=zz' };
+  // Whichever limiter refuses, the answer is the house 429.
+  const expectHouse429 = (res: Awaited<ReturnType<typeof deliver>>) => {
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['retry-after']).toMatch(/^\d+$/);
+    expect(res.json()).toEqual({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: expect.stringMatching(/^Rate limit exceeded, retry in /),
+      },
+    });
+  };
+
   it('limits one trigger to 120 requests a minute without slowing another', async () => {
+    const fresh = await createServer({ config: makeTestConfig(), ...options() });
     const other = await makeWebhook();
-    const cheap = { 'x-shipit-signature': 'sha256=zz' };
     for (let i = 0; i < 120; i++) {
-      const res = await deliver(trigger.id, BODY, cheap);
+      const res = await deliver(trigger.id, BODY, CHEAP, fresh);
       expect(res.statusCode, `request ${i + 1}`).toBe(401);
     }
-    expect((await deliver(trigger.id, BODY, cheap)).statusCode).toBe(429);
+    expectHouse429(await deliver(trigger.id, BODY, CHEAP, fresh));
     // The same trigger in other letters is the same trigger.
-    expect((await deliver(trigger.id.toUpperCase(), BODY, cheap)).statusCode).toBe(429);
-    expect((await deliver(other.id, BODY, cheap)).statusCode).toBe(401);
+    expect((await deliver(trigger.id.toUpperCase(), BODY, CHEAP, fresh)).statusCode).toBe(429);
+    expect((await deliver(other.id, BODY, CHEAP, fresh)).statusCode).toBe(401);
+    await fresh.close();
+  });
+
+  it('still limits one address across many trigger ids', async () => {
+    const fresh = await createServer({ config: makeTestConfig(), ...options() });
+    const fromElsewhere = (id: string) =>
+      fresh.inject({
+        method: 'POST',
+        url: `/api/triggers/${id}/webhook`,
+        headers: CHEAP,
+        payload: BODY,
+        remoteAddress: '192.0.2.7',
+      });
+    // One request per trigger id: no trigger comes near its own limit.
+    for (let i = 0; i < RATE_LIMIT_PER_ADDRESS_MAX; i++) {
+      const res = await deliver(randomUUID(), BODY, CHEAP, fresh);
+      expect(res.statusCode, `request ${i + 1}`).toBe(401);
+    }
+    expectHouse429(await deliver(randomUUID(), BODY, CHEAP, fresh));
+    expect((await deliver(trigger.id, BODY, CHEAP, fresh)).statusCode).toBe(429);
+    // Another address is not slowed.
+    expect((await fromElsewhere(trigger.id)).statusCode).toBe(401);
+    await fresh.close();
   });
 
   describe('with sign-in on', () => {

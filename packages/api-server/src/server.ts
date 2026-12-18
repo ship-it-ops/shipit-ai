@@ -168,6 +168,9 @@ declare module 'fastify' {
   }
 }
 
+/** Requests a minute from one address, on every route (the global rate limit below). */
+export const RATE_LIMIT_PER_ADDRESS_MAX = 200;
+
 export async function createServer(opts: CreateServerOptions = {}): Promise<FastifyInstance> {
   const server = Fastify({
     logger: opts.logger ?? false,
@@ -357,7 +360,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   // Routes can override via { config: { rateLimit: {...} } } when they
   // need tighter or looser bounds.
   await server.register(rateLimit, {
-    max: 200,
+    max: RATE_LIMIT_PER_ADDRESS_MAX,
     timeWindow: '1 minute',
     // Skip during tests so the suite isn't tracking per-IP counters
     // across hundreds of injected requests.

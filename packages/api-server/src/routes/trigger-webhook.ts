@@ -16,6 +16,8 @@ import { blockingChecks, type AiCheck, type AiStatus } from '../services/ai/ai-s
 import { NO_KEY } from './triggers.js';
 
 const BODY_LIMIT = 65_536;
+/** Requests a minute to one trigger, from anywhere. */
+const TRIGGER_RATE_LIMIT_MAX = 120;
 const SIGNATURE_PREFIX = 'sha256=';
 const SIGNATURE = /^sha256=[0-9a-fA-F]{64}$/;
 const DELIVERY_HEADER = 'x-shipit-delivery';
@@ -100,21 +102,42 @@ const triggerWebhookRoutes: FastifyPluginAsync = async (server) => {
   server.addContentTypeParser('application/json', { parseAs: 'buffer' }, keepBytes);
   server.addContentTypeParser('*', { parseAs: 'buffer' }, keepBytes);
 
+  // Two limits apply: the per-address one every route has (the global hook,
+  // left in place) and this per-trigger one, so a flood at one trigger does
+  // not slow another. The id in any letter case is the same trigger.
+  //
+  // Not config.rateLimit, and not server.rateLimit(): the first replaces the
+  // per-address limit on this route, and of two limiter hooks from the same
+  // plugin registration the second is skipped (the plugin marks a request as
+  // limited). createRateLimit counts without that mark, so both limits count.
+  const perTrigger = server.createRateLimit({
+    max: TRIGGER_RATE_LIMIT_MAX,
+    timeWindow: '1 minute',
+    keyGenerator: (request) => `trigger:${(request.params as { id: string }).id.toLowerCase()}`,
+  });
+  // Runs before the body is read. Refused the way the plugin refuses: a 429
+  // error through the house error handler, with the plugin's headers.
+  const limitPerTrigger = async (request: FastifyRequest, reply: FastifyReply) => {
+    const limit = await perTrigger(request);
+    if (limit.isAllowed || !limit.isExceeded) return;
+    reply.headers({
+      'ratelimit-limit': limit.max,
+      'ratelimit-remaining': 0,
+      'ratelimit-reset': limit.ttlInSeconds,
+      'retry-after': limit.ttlInSeconds,
+    });
+    throw Object.assign(new Error(`Rate limit exceeded, retry in ${limit.ttlInSeconds} seconds`), {
+      statusCode: 429,
+    });
+  };
+
   server.post<{ Params: { id: string } }>(
     '/:id/webhook',
     {
       // A larger body is refused from its Content-Length before it is read,
       // or, sent without one, as soon as it passes the limit.
       bodyLimit: BODY_LIMIT,
-      // Per trigger rather than per address: a flood at one trigger does not
-      // slow another. The id in any letter case is the same trigger.
-      config: {
-        rateLimit: {
-          max: 120,
-          timeWindow: '1 minute',
-          keyGenerator: (request) => (request.params as { id: string }).id.toLowerCase(),
-        },
-      },
+      onRequest: limitPerTrigger,
     },
     async (request, reply) => {
       // ── 1. The signature header's shape, before anything else is looked at.
