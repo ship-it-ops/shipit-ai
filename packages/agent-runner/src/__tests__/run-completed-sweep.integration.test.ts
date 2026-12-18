@@ -208,16 +208,19 @@ describe.skipIf(!DATABASE_TEST_URL)('RunCompletedSweep — Postgres integration'
     queue.down = true;
 
     await sweep.sweep();
+    await sweep.sweep();
 
+    expect(await runsOfB()).toEqual([]);
     expect(await triggers.dueRunCompletions(100)).toEqual([{ triggerId: trigger.id, runId: a.id }]);
-    expect(logged).toEqual([`run-completed trigger ${trigger.id}, run ${a.id}: queue_unavailable`]);
+    const line = `run-completed trigger ${trigger.id}, run ${a.id}: queue_unavailable`;
+    expect(logged).toEqual([line, line]);
 
     queue.down = false;
     await sweep.sweep();
 
-    const queued = (await runsOfB()).filter((run) => run.status === 'queued');
-    expect(queued).toHaveLength(1);
-    expect(queue.enqueued).toEqual([queued[0]!.id]);
+    const started = await runsOfB();
+    expect(started).toEqual([expect.objectContaining({ status: 'queued', sourceRunId: a.id })]);
+    expect(queue.enqueued).toEqual([started[0]!.id]);
     expect(await triggers.dueRunCompletions(100)).toEqual([]);
   });
 

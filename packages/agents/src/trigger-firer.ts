@@ -126,7 +126,9 @@ async function readSource(
  * firings of one trigger take turns on its row lock, and a key that started a
  * run stays taken. A firing that is dropped records why and leaves its key
  * free, so the same delivery can be sent again. A firing whose run could not
- * be queued fails that run and deletes its firing row, so its key is free too.
+ * be queued leaves nothing behind: its run and firing row are deleted, so a
+ * caller can try again as often as it likes. Only a run that something took in
+ * the meantime is kept, and the firing then counts as started.
  *
  * fire() works on a connection of its own: it locks the trigger's row, and the
  * run it inserts references the source run's row. A caller must not call it
@@ -145,6 +147,11 @@ export class TriggerFirer {
     this.log = opts.log ?? console.warn;
   }
 
+  /**
+   * Starts a run for one firing, or says why not. `queue_unavailable` means the
+   * run could not be queued and nothing of the firing remains; a run no longer
+   * queued by then is kept and answered as `started`.
+   */
   async fire(request: FireRequest): Promise<FireResult> {
     const trigger = await this.triggers.get(request.triggerId);
     if (!trigger) return { outcome: 'not_found' };
@@ -166,19 +173,40 @@ export class TriggerFirer {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       this.log(`trigger ${trigger.id}: run ${result.runId} could not be queued: ${reason}`);
-      // A run nobody will pick up must not sit queued, and the delivery must
-      // be able to try again.
-      await this.runs.finish(result.runId, {
-        status: 'failed',
-        error: { code: 'INTERNAL', message: 'The run could not be queued.' },
-      });
-      await this.opts.db.query(
-        'DELETE FROM trigger_firings WHERE trigger_id = $1 AND dedupe_key = $2 AND run_id = $3',
-        [trigger.id, request.dedupeKey, result.runId],
-      );
-      return { outcome: 'queue_unavailable' };
+      // A run nobody will pick up must not sit queued, and a retried firing
+      // must not add one run per attempt.
+      if (await this.discard(trigger.id, request.dedupeKey, result.runId)) {
+        return { outcome: 'queue_unavailable' };
+      }
     }
     return result;
+  }
+
+  /**
+   * Deletes a run that is still queued, with its firing row. False, with both
+   * kept, when the run is no longer queued.
+   */
+  private async discard(triggerId: string, dedupeKey: string, runId: string): Promise<boolean> {
+    const taken = new Error('The run is no longer queued.');
+    try {
+      await this.opts.db.tx(async (client) => {
+        // The firing row first: deleting the run clears its run_id.
+        await client.query(
+          'DELETE FROM trigger_firings WHERE trigger_id = $1 AND dedupe_key = $2 AND run_id = $3',
+          [triggerId, dedupeKey, runId],
+        );
+        const deleted = await client.query(
+          `DELETE FROM runs WHERE id = $1 AND status = 'queued' RETURNING id`,
+          [runId],
+        );
+        // Thrown to roll the firing row back.
+        if (deleted.rows.length === 0) throw taken;
+      });
+    } catch (err) {
+      if (err === taken) return false;
+      throw err;
+    }
+    return true;
   }
 
   /** The target's published version and the rendered input, or the first reason to skip. */

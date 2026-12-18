@@ -451,6 +451,7 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
     const res = await deliver(trigger.id, BODY, signed('d-1'));
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('QUEUE_UNAVAILABLE');
+    expect(await runCount(trigger.id)).toBe(0);
     queue.failing = false;
     const retried = await deliver(trigger.id, BODY, signed('d-1'));
     expect(retried.statusCode).toBe(202);

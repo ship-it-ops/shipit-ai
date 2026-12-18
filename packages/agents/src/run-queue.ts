@@ -77,7 +77,7 @@ export class RunQueue {
   /**
    * Rejects when Redis does not take the job in time. The job may still be
    * added once Redis returns; that is harmless, because a run its caller has
-   * since failed is no longer queued and no worker will claim it.
+   * since failed or deleted is no longer queued and no worker will claim it.
    */
   async enqueue(runId: string): Promise<void> {
     const adding = this.queue.add('run', { runId });

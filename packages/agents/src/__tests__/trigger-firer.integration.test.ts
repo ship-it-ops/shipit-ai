@@ -421,22 +421,38 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
     queue.failing = true;
     expect(await firer.fire(req('k'))).toEqual({ outcome: 'queue_unavailable' });
     expect(logged).toHaveLength(1);
-    const failed = (await runs.list({ status: 'failed' })).items[0]!;
-    expect(failed.error).toEqual({ code: 'INTERNAL', message: 'The run could not be queued.' });
+    expect((await runs.list()).total).toBe(0);
     expect(await firingFor(triggerId, 'k')).toBeUndefined();
     queue.failing = false;
     const retried = await firer.fire(req('k'));
     expect(retried.outcome).toBe('started');
-    expect((await runs.list({ status: 'failed' })).total).toBe(1);
+    expect((await runs.list()).total).toBe(1);
     expect(await firingFor(triggerId, 'k')).toMatchObject({ run_id: runId(retried) });
+  });
+
+  it('keeps the run when something already took it before the cleanup', async () => {
+    let taken = '';
+    queue.enqueue = async (id: string) => {
+      taken = id;
+      await database.db.query(`UPDATE runs SET status = 'running' WHERE id = $1`, [id]);
+      throw new Error('The queue is not reachable.');
+    };
+
+    expect(await firer.fire(req('k'))).toEqual({ outcome: 'started', runId: taken });
+
+    expect(await runs.get(taken)).toMatchObject({ status: 'running' });
+    expect(await firingFor(triggerId, 'k')).toMatchObject({ outcome: 'started', run_id: taken });
   });
 
   it('logs why a run could not be queued', async () => {
     queue.failing = true;
     expect(await firer.fire(req('k'))).toEqual({ outcome: 'queue_unavailable' });
-    const failed = (await runs.list({ status: 'failed' })).items[0]!;
     expect(logged).toEqual([
-      `trigger ${triggerId}: run ${failed.id} could not be queued: The queue is not reachable.`,
+      expect.stringMatching(
+        new RegExp(
+          `^trigger ${triggerId}: run [0-9a-f-]{36} could not be queued: The queue is not reachable\\.$`,
+        ),
+      ),
     ]);
   });
 
