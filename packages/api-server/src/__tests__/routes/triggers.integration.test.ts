@@ -297,9 +297,28 @@ describe.skipIf(!DATABASE_TEST_URL)('triggers routes — Postgres integration', 
         on: 'succeeded',
       });
       await agents.archive(source.id, undefined, 'author@example.com');
-      for (const res of [await post(body(source.id)), await put(created.json().id, {})]) {
+      const repointed = await put(created.json().id, { config: { sourceId: source.id } });
+      for (const res of [await post(body(source.id)), repointed]) {
         expect([res.statusCode, res.json().issues[0].path]).toEqual([400, 'config.sourceId']);
       }
+    });
+
+    it('can turn off a trigger whose source agent was archived', async () => {
+      const target = await newAgent();
+      const source = await newAgent();
+      const config = { sourceId: source.id };
+      const { id } = (await post({ targetId: target.id, kind: 'run_completed', config })).json();
+      await agents.archive(source.id, undefined, 'author@example.com');
+      const res = await put(id, { enabled: false });
+      expect(res.statusCode).toBe(200);
+      expect(await triggers.get(id)).toMatchObject({ enabled: false });
+      const edited = await put(id, { inputTemplate: 'Again', writePolicy: 'always_ask' });
+      expect(edited.json()).toMatchObject({ inputTemplate: 'Again', writePolicy: 'always_ask' });
+      const withConfig = await put(id, { config });
+      expect([withConfig.statusCode, withConfig.json().issues[0].path]).toEqual([
+        400,
+        'config.sourceId',
+      ]);
     });
 
     it('changes what a PUT names and keeps the rest', async () => {
@@ -447,6 +466,24 @@ describe.skipIf(!DATABASE_TEST_URL)('triggers routes — Postgres integration', 
       const res = await server.inject({ method: 'DELETE', url: `/api/agents/${agent.id}` });
       expect(res.statusCode).toBe(204);
       expect(notified).toBe(0);
+    });
+
+    it('still archives when turning the triggers off fails', async () => {
+      const agent = await newAgent();
+      const failing = new TriggerStore(database.db);
+      failing.disableForTarget = async () => {
+        throw new Error('connection terminated');
+      };
+      const broken = await createServer({
+        config: makeTestConfig(),
+        ...options(),
+        triggerStore: failing,
+      });
+      const res = await broken.inject({ method: 'DELETE', url: `/api/agents/${agent.id}` });
+      expect(res.statusCode).toBe(204);
+      expect((await agents.get(agent.id))!.archivedAt).not.toBeNull();
+      expect(notified).toBe(0);
+      await broken.close();
     });
 
     it('answers 503 with the failing checks when the database is missing', async () => {

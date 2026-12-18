@@ -273,7 +273,12 @@ const triggersRoutes: FastifyPluginAsync = async (server) => {
       if (!parsed.ok) return invalidIssues(reply, parsed.issues);
       const target = await liveAgent(ctx.agents, stored.targetId);
       if (!target) return noSuchAgent(reply, stored.targetId);
-      const trigger = await checkSource(reply, ctx.agents, target.id, parsed.trigger);
+      // Only a new config has its source looked up: a trigger whose source has
+      // since been archived must still be possible to turn off or edit.
+      const trigger =
+        'config' in body
+          ? await checkSource(reply, ctx.agents, target.id, parsed.trigger)
+          : parsed.trigger;
       if (!trigger) return reply;
       const { config, inputTemplate, writePolicy, enabled } = trigger;
       const updated = await ctx.triggers.update(

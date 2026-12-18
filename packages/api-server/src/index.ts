@@ -466,8 +466,9 @@ async function main() {
     config.ai.enabled && agentDb && config.backend.redis.url
       ? new RunQueue({ redisUrl: config.backend.redis.url })
       : undefined;
-  // Triggers start runs, so they need what runs need: the database and the queue.
-  const triggerStore = agentDb && runQueue ? new TriggerStore(agentDb) : undefined;
+  // Trigger definitions need only the database. Firing one starts a run, so the
+  // firer needs the queue too.
+  const triggerStore = agentDb ? new TriggerStore(agentDb) : undefined;
   const triggerFirer =
     agentDb && runQueue
       ? new TriggerFirer({
