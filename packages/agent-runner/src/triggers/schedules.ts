@@ -7,9 +7,12 @@ import { Queue, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import {
   AGENT_SCHEDULES_QUEUE,
+  COMPLETED_JOB_RETENTION,
+  FAILED_JOB_RETENTION,
   parseRedisUrl,
   setUpBeforeClose,
   TRIGGERS_CHANGED_CHANNEL,
+  within,
   type ScheduleJob,
   type TriggerFirer,
   type TriggerStore,
@@ -25,11 +28,8 @@ export interface SchedulesOptions {
   log?: (message: string) => void;
 }
 
-// Bounded like the run queue: completed jobs for a day, failed for a week.
-const COMPLETED_JOB_RETENTION = { age: 24 * 3600, count: 1000 };
-const FAILED_JOB_RETENTION = { age: 7 * 24 * 3600, count: 5000 };
-
-// A firing whose run could not be queued is tried again 5 s, then 10 s later.
+// Kept as long as the run queue's jobs. A firing whose run could not be queued
+// is tried again 5 s, then 10 s later.
 const FIRE_JOB_OPTIONS = {
   attempts: 3,
   backoff: { type: 'exponential', delay: 5_000 },
@@ -40,15 +40,6 @@ const FIRE_JOB_OPTIONS = {
 // With Redis down at boot, start() stops waiting and the timer carries on.
 const START_WAIT_MS = 5_000;
 const CLOSE_TIMEOUT_MS = 2_000;
-
-/** Rejects with `message` unless `work` settles within `ms`. */
-function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
-  });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
 
 /** The port over one BullMQ queue. BullMQ reports a scheduler's id as its `key`. */
 function bullmqSchedulers(queue: Queue<ScheduleJob>): SchedulerPort {

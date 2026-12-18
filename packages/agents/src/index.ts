@@ -66,7 +66,14 @@ export {
   schedulerIdFor,
 } from './queues.js';
 export type { RunEvent, RunJob, ScheduleJob } from './queues.js';
-export { RunQueue, parseRedisUrl, setUpBeforeClose } from './run-queue.js';
+export {
+  COMPLETED_JOB_RETENTION,
+  FAILED_JOB_RETENTION,
+  RunQueue,
+  parseRedisUrl,
+  setUpBeforeClose,
+  within,
+} from './run-queue.js';
 export type { RunQueueOptions } from './run-queue.js';
 export { MAX_INPUT_JSON, MAX_INPUT_TEXT, openingMessage, storedInput } from './run-input.js';
 export type { RunInput } from './run-input.js';
