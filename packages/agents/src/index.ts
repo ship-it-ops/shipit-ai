@@ -81,3 +81,4 @@ export type {
   TriggerKind,
   WebhookConfig,
 } from './trigger.js';
+export { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from './secret-box.js';
