@@ -33,6 +33,8 @@ import {
   RUN_EVENTS_CHANNEL,
   RunQueue,
   RunStore,
+  SecretBox,
+  PLATFORM_KEY_ENV,
   createDb,
   createPool,
   type Db,
@@ -475,10 +477,13 @@ async function main() {
     });
     runEvents = new RunEventHub(runEventsSubscriber);
   }
+  // null when the key is missing or malformed: only what needs a secret is off.
+  const secretBox = SecretBox.fromBase64Key(process.env[PLATFORM_KEY_ENV]);
   const aiStatus = new AiStatusService({
     config: config.ai,
     db: agentDb,
     redis: runStoreRedis,
+    platformKey: secretBox !== null,
     log: (message) => console.warn(message),
   });
   console.log(

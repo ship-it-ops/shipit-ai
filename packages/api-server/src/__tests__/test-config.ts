@@ -144,6 +144,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
         toolResultChars: 50_000,
         chatIdleMinutes: 60,
       },
+      triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
     },
     knowledge: {
       enabled: true,

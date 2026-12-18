@@ -8,13 +8,15 @@ const API_URL = clientConfig.api.url;
 
 // ── Instance status and catalogs ─────────────────────────────────────────
 
-export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner';
+export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner' | 'key';
 
 export interface AiCheck {
   name: AiCheckName;
   ok: boolean;
   /** Safe to show to any signed-in user. */
   detail: string;
+  /** Does not decide `available`. */
+  optional?: true;
 }
 
 export interface AiStatus {

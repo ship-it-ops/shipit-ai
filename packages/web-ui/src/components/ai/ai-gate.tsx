@@ -18,7 +18,11 @@ const CHECK_TITLE: Record<AiCheckName, string> = {
   schema: 'Database schema',
   models: 'Models',
   runner: 'Agent runner',
+  key: 'Platform key',
 };
+
+// Optional checks do not make agents unavailable; only what needs one reads it.
+export const shownChecks = (checks: ReadonlyArray<AiCheck>) => checks.filter((c) => !c.optional);
 
 export function AiUnavailable({ checks }: { checks: ReadonlyArray<AiCheck> }) {
   return (
@@ -33,7 +37,7 @@ export function AiUnavailable({ checks }: { checks: ReadonlyArray<AiCheck> }) {
         </p>
       </header>
       <ul className="border-border rounded-base m-0 flex list-none flex-col divide-y border p-0">
-        {checks.map((check) => (
+        {shownChecks(checks).map((check) => (
           <li key={check.name} className="flex items-start gap-3 px-4 py-3 text-[13px]">
             <StatusDot state={check.ok ? 'ok' : 'err'} className="mt-[5px]" />
             <div className="flex flex-col">
@@ -56,7 +60,7 @@ export function AiGate({ need, children }: { need: 'definitions' | 'runs'; child
   if (ok && !shown) setShown(true);
 
   if (ok || shown) {
-    const missing = status.data && !ok ? status.data.checks.filter((c) => !c.ok) : [];
+    const missing = status.data && !ok ? shownChecks(status.data.checks).filter((c) => !c.ok) : [];
     return (
       <>
         {status.isError ? (

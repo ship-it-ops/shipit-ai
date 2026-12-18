@@ -83,6 +83,7 @@ describe('TestPanel', () => {
       checks: [
         { name: 'database', ok: true, detail: 'The database is reachable.' },
         { name: 'runner', ok: false, detail: 'No agent runner has checked in for 60 seconds.' },
+        { name: 'key', ok: false, detail: 'No platform key.', optional: true },
       ],
     });
     renderWithQuery(<TestPanel agent={AGENT} />);
@@ -91,6 +92,7 @@ describe('TestPanel', () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId('chat')).not.toBeInTheDocument();
     expect(screen.queryByText('The database is reachable.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No platform key.')).not.toBeInTheDocument();
   });
 
   // A draft run is part of editing: it needs agents:write as well as agents:run.

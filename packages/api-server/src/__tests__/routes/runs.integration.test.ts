@@ -100,6 +100,7 @@ const PRINCIPALS: Record<string, string[]> = {
   other: ['agents:read', 'agents:run'],
   author: ['agents:read', 'agents:write', 'agents:run', 'graph:read'],
   reader: ['agents:read'],
+  ci: ['agents:run', 'agents:read'],
   boss: ['*'],
 };
 const tokenService = {
@@ -383,6 +384,23 @@ describe.skipIf(!DATABASE_TEST_URL)('runs routes — Postgres integration', () =
       const draft = await startAs('member', agent.id, { input: 'x', draft: true });
       expect([draft.statusCode, draft.json().error.code]).toEqual([403, 'FORBIDDEN']);
       expect((await startAs('reader', agent.id, { input: 'x' })).statusCode).toBe(403);
+    });
+
+    it('records a run started with a token as an api run', async () => {
+      const agent = await publishedAgent();
+      const res = await startAs('ci', agent.id, { input: 'x' });
+      expect(res.statusCode).toBe(201);
+      const read = await server.inject({
+        method: 'GET',
+        url: `/api/runs/${res.json().id}`,
+        headers: as('ci'),
+      });
+      expect(read.statusCode).toBe(200);
+      expect(read.json()).toMatchObject({
+        triggerKind: 'api',
+        triggeredBy: 'ci@example.com',
+        input: { text: 'x' },
+      });
     });
 
     it('shows a run’s content only to its starter, the agent’s author and admins', async () => {

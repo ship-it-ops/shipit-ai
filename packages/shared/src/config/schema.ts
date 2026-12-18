@@ -783,6 +783,15 @@ const aiConfigSchema = z.object({
       chatIdleMinutes: z.number().int().positive().default(AI_LIMIT_DEFAULTS.chatIdleMinutes),
     })
     .default(AI_LIMIT_DEFAULTS),
+  // Runs started by a schedule, a webhook or another run.
+  triggers: z
+    .object({
+      // Most runs one trigger may start in an hour.
+      maxRunsPerHour: z.number().int().positive().default(60),
+      // Most runs in a row that each started the next one.
+      maxChainDepth: z.number().int().positive().default(10),
+    })
+    .default({ maxRunsPerHour: 60, maxChainDepth: 10 }),
 });
 export type AiConfig = z.infer<typeof aiConfigSchema>;
 export type AiModelConfig = z.infer<typeof aiModelSchema>;
@@ -1092,6 +1101,7 @@ const baseConfigSchema = z.object({
     defaultModel: '',
     runner: { concurrency: 4 },
     limits: AI_LIMIT_DEFAULTS,
+    triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
   }),
   knowledge: knowledgeConfigSchema.default({
     enabled: true,

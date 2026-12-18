@@ -10,13 +10,16 @@ import type { Agent } from '@/lib/agents-api';
 import { hasCapability, useCurrentUser } from '@/lib/current-user';
 import { useAiStatus } from '@/lib/hooks/use-agents';
 import { AgentChat } from './agent-chat';
+import { shownChecks } from './ai-gate';
 
 export function TestPanel({ agent }: { agent: Agent }) {
   const user = useCurrentUser();
   const status = useAiStatus();
   const [chatShown, setChatShown] = useState(false);
   const missing =
-    status.data && !status.data.available ? status.data.checks.filter((c) => !c.ok) : [];
+    status.data && !status.data.available
+      ? shownChecks(status.data.checks).filter((c) => !c.ok)
+      : [];
   if (agent.enabled && status.data?.available && !chatShown) setChatShown(true);
   if (!hasCapability(user, 'agents:write') || !hasCapability(user, 'agents:run')) return null;
 

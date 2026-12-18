@@ -29,6 +29,7 @@ import {
 } from '@shipit-ai/agents';
 import { requireCapability } from '../middleware/require-auth.js';
 import type { RunEventHub } from '../services/ai/run-event-hub.js';
+import { blockingChecks } from '../services/ai/ai-status-service.js';
 
 /** Anything that can put a run id on the agent-runs queue. */
 export interface RunEnqueuer {
@@ -99,7 +100,7 @@ const runsRoutes: FastifyPluginAsync<{ keepaliveMs?: number }> = async (server, 
           message: 'Agent features are not available on this server.',
         },
         checks: status
-          ? status.checks.filter((c) => !c.ok)
+          ? blockingChecks(status)
           : [
               {
                 name: 'enabled',

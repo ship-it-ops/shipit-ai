@@ -23,6 +23,7 @@ import {
   type UpdateAgentPatch,
 } from '@shipit-ai/agents';
 import { requireCapability } from '../middleware/require-auth.js';
+import { blockingChecks } from '../services/ai/ai-status-service.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -129,7 +130,7 @@ const agentsRoutes: FastifyPluginAsync = async (server) => {
           message: 'Agent features are not available on this server.',
         },
         checks: status
-          ? status.checks.filter((c) => !c.ok)
+          ? blockingChecks(status)
           : [
               {
                 name: 'enabled',

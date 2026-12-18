@@ -22,6 +22,9 @@ const KNOWN_TOKEN_SCOPES: ReadonlyArray<string> = [
   'graph:read',
   'catalog:read',
   GRAPH_QUERY_CAPABILITY,
+  // Start agents and read runs from outside the web UI.
+  'agents:read',
+  'agents:run',
 ];
 
 interface CreateTokenBody {
