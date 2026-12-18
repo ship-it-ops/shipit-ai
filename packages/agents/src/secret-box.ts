@@ -1,4 +1,11 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createSecretKey,
+  hkdfSync,
+  randomBytes,
+  type KeyObject,
+} from 'node:crypto';
 
 /** The variable operations deliver the root key in. */
 export const PLATFORM_KEY_ENV = 'SHIPIT_AGENT_PLATFORM_KEY';
@@ -19,11 +26,15 @@ export class SecretBoxError extends Error {
  * A sealed value is `key version ‖ nonce ‖ AES-256-GCM ciphertext ‖ tag`.
  */
 export class SecretBox {
-  private readonly key: Buffer;
+  // A private field holding a KeyObject: neither util.inspect nor JSON.stringify
+  // of the box (or of a server decorated with it) can show the key's bytes.
+  readonly #key: KeyObject;
 
   private constructor(rootKey: Buffer) {
     // The root key is never used directly: each purpose gets its own subkey.
-    this.key = Buffer.from(hkdfSync('sha256', rootKey, Buffer.alloc(0), 'enc', KEY_BYTES));
+    this.#key = createSecretKey(
+      Buffer.from(hkdfSync('sha256', rootKey, Buffer.alloc(0), 'enc', KEY_BYTES)),
+    );
   }
 
   /** null when the value is unset, is not base64, or is not exactly 32 bytes. */
@@ -39,7 +50,7 @@ export class SecretBox {
 
   seal(plaintext: string): Buffer {
     const nonce = randomBytes(NONCE_BYTES);
-    const cipher = createCipheriv(CIPHER, this.key, nonce, { authTagLength: TAG_BYTES });
+    const cipher = createCipheriv(CIPHER, this.#key, nonce, { authTagLength: TAG_BYTES });
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     return Buffer.concat([Buffer.from([KEY_VERSION]), nonce, ciphertext, cipher.getAuthTag()]);
   }
@@ -53,7 +64,7 @@ export class SecretBox {
       throw new SecretBoxError('Sealed value has an unknown key version');
     }
     const nonce = sealed.subarray(1, HEADER_BYTES);
-    const decipher = createDecipheriv(CIPHER, this.key, nonce, { authTagLength: TAG_BYTES });
+    const decipher = createDecipheriv(CIPHER, this.#key, nonce, { authTagLength: TAG_BYTES });
     decipher.setAuthTag(sealed.subarray(-TAG_BYTES));
     const ciphertext = sealed.subarray(HEADER_BYTES, -TAG_BYTES);
     try {

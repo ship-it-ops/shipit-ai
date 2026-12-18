@@ -1,4 +1,5 @@
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { inspect } from 'node:util';
 import { describe, it, expect } from 'vitest';
 import { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from '../secret-box.js';
 
@@ -50,6 +51,25 @@ describe('SecretBox', () => {
     const body = Buffer.concat([cipher.update('s3cret', 'utf8'), cipher.final()]);
     const sealed = Buffer.concat([Buffer.from([1]), nonce, body, cipher.getAuthTag()]);
     expect(box.open(sealed)).toBe('s3cret');
+  });
+
+  it('does not show its key when inspected or serialised', () => {
+    const root = Buffer.from(KEY, 'base64');
+    const subkey = Buffer.from(hkdfSync('sha256', root, Buffer.alloc(0), 'enc', 32));
+    const shown = [JSON.stringify(box), inspect(box, { depth: Infinity, showHidden: true })];
+    for (const key of [root, subkey]) {
+      // Hex as a string and as inspect prints a Buffer, base64, and JSON's byte list.
+      const forms = [
+        key.toString('hex'),
+        key.toString('hex').match(/../g)!.join(' '),
+        key.toString('base64'),
+        key.join(','),
+      ];
+      for (const text of shown) {
+        for (const form of forms) expect(text).not.toContain(form);
+      }
+    }
+    expect(box.open(box.seal('s3cret'))).toBe('s3cret');
   });
 
   it('accepts a key written without its padding', () => {
