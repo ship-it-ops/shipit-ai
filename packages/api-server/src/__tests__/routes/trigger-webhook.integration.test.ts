@@ -342,6 +342,27 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
     expect(await runCount(trigger.id)).toBe(0);
   });
 
+  it('refuses a verified body that holds U+0000', async () => {
+    // Postgres cannot store U+0000 in text or jsonb: in a string, in a key, at any depth.
+    for (const body of ['{"text":"a\\u0000b"}', '{"a\\u0000":1}', '[{"x":[1,{"y":"\\u0000"}]}]']) {
+      const res = await deliver(trigger.id, body, signed(undefined, body));
+      expect([res.statusCode, res.json()], body).toEqual([
+        400,
+        {
+          error: {
+            code: 'INVALID_BODY',
+            message: 'The body contains a character the server cannot store (U+0000).',
+          },
+        },
+      ]);
+    }
+    expect(await runCount(trigger.id)).toBe(0);
+    // An escaped backslash before "u0000" is six ordinary characters, not U+0000.
+    const literal = '{"text":"\\\\u0000"}';
+    const res = await deliver(trigger.id, literal, signed('d-literal', literal));
+    expect(res.statusCode).toBe(202);
+  });
+
   it('does not parse a body before it is verified', async () => {
     const res = await deliver(trigger.id, '{not json', {
       'x-shipit-signature': sign('other', '{not json'),
@@ -505,6 +526,97 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
     expect(await runCount(trigger.id)).toBe(0);
   });
 
+  /** Every line written to the server's log while `run` runs. */
+  const captureLogs = async (
+    on: FastifyInstance,
+    run: () => Promise<void>,
+  ): Promise<unknown[][]> => {
+    const lines: unknown[][] = [];
+    const methods = ['info', 'warn', 'error', 'debug', 'trace', 'fatal'] as const;
+    const spies = methods.map((m) =>
+      vi.spyOn(on.log, m).mockImplementation((...args: unknown[]) => {
+        lines.push(args);
+      }),
+    );
+    try {
+      await run();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    return lines;
+  };
+
+  it('answers 503 and logs when the database fails before verification', async () => {
+    const MARKED = '{"marker":"body-marker-503"}';
+    const down = new TriggerStore(database.db);
+    down.get = async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:5432');
+    };
+    const broken = await createServer({
+      config: makeTestConfig(),
+      ...options(),
+      triggerStore: down,
+    });
+    const answers: Array<[number, string]> = [];
+    const lines = await captureLogs(broken, async () => {
+      // The same answer for every id: a database error tells nothing about which exist.
+      for (const id of [trigger.id, UNKNOWN_ID]) {
+        const res = await deliver(id, MARKED, signed('d-1', MARKED), broken);
+        answers.push([res.statusCode, res.body]);
+      }
+    });
+    await broken.close();
+    expect(answers[0]![0]).toBe(503);
+    expect(JSON.parse(answers[0]![1])).toMatchObject({
+      error: { code: 'AI_UNAVAILABLE' },
+      checks: [{ name: 'database', ok: false, detail: 'The database is not reachable.' }],
+    });
+    expect(answers[1]).toEqual(answers[0]);
+    // One line per request, with the id and the message only: never the error object.
+    expect(lines).toContainEqual([
+      { triggerId: trigger.id, error: 'connect ECONNREFUSED 127.0.0.1:5432' },
+      expect.any(String),
+    ]);
+    expect(lines).toContainEqual([
+      { triggerId: UNKNOWN_ID, error: 'connect ECONNREFUSED 127.0.0.1:5432' },
+      expect.any(String),
+    ]);
+    expect(lines.flat().some((arg) => arg instanceof Error)).toBe(false);
+    // Fastify's own request lines are reduced by its serializers (see below).
+    const written = lines.filter(
+      ([first]) => !(first && typeof first === 'object' && ('req' in first || 'res' in first)),
+    );
+    expect(JSON.stringify(written)).not.toContain('body-marker-503');
+    expect(await runCount(trigger.id)).toBe(0);
+  });
+
+  it('answers 503 and logs when the firing fails on the database', async () => {
+    const failing = makeFirer();
+    failing.fire = async () => {
+      throw new Error('Connection terminated unexpectedly');
+    };
+    const broken = await createServer({
+      config: makeTestConfig(),
+      ...options(),
+      triggerFirer: failing,
+    });
+    let res: Awaited<ReturnType<typeof deliver>> | undefined;
+    const lines = await captureLogs(broken, async () => {
+      res = await deliver(trigger.id, BODY, signed('d-1'), broken);
+    });
+    await broken.close();
+    expect(res!.statusCode).toBe(503);
+    expect(res!.json()).toMatchObject({
+      error: { code: 'AI_UNAVAILABLE' },
+      checks: [{ name: 'database', ok: false, detail: 'The database is not reachable.' }],
+    });
+    expect(lines).toContainEqual([
+      { triggerId: trigger.id, error: 'Connection terminated unexpectedly' },
+      expect.any(String),
+    ]);
+    expect(lines.flat().some((arg) => arg instanceof Error)).toBe(false);
+  });
+
   it('logs neither the secret, the signature, the delivery id nor the body', async () => {
     const lines: unknown[][] = [];
     const methods = ['info', 'warn', 'error', 'debug', 'trace', 'fatal'] as const;
@@ -550,13 +662,14 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
   // in these two tests is who answers, the handler (401) or a limiter (429).
   // Each uses a server of its own, so earlier requests have not been counted.
   const CHEAP = { 'x-shipit-signature': 'sha256=zz' };
-  // Whichever limiter refuses, the answer is the house 429.
-  const expectHouse429 = (res: Awaited<ReturnType<typeof deliver>>) => {
+  // Whichever limiter refuses, the answer is the house 429; only the
+  // per-trigger one names its code (the global limiter's is unchanged).
+  const expectHouse429 = (res: Awaited<ReturnType<typeof deliver>>, code: string) => {
     expect(res.statusCode).toBe(429);
     expect(res.headers['retry-after']).toMatch(/^\d+$/);
     expect(res.json()).toEqual({
       error: {
-        code: 'INTERNAL_ERROR',
+        code,
         message: expect.stringMatching(/^Rate limit exceeded, retry in /),
       },
     });
@@ -569,11 +682,20 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
       const res = await deliver(trigger.id, BODY, CHEAP, fresh);
       expect(res.statusCode, `request ${i + 1}`).toBe(401);
     }
-    expectHouse429(await deliver(trigger.id, BODY, CHEAP, fresh));
+    expectHouse429(await deliver(trigger.id, BODY, CHEAP, fresh), 'TOO_MANY_REQUESTS');
     // The same trigger in other letters is the same trigger.
     expect((await deliver(trigger.id.toUpperCase(), BODY, CHEAP, fresh)).statusCode).toBe(429);
     expect((await deliver(other.id, BODY, CHEAP, fresh)).statusCode).toBe(401);
     await fresh.close();
+  });
+
+  it('names the per-trigger limit in its 429', async () => {
+    const fresh = await createServer({ config: makeTestConfig(), ...options() });
+    for (let i = 0; i < 120; i++) await deliver(trigger.id, BODY, CHEAP, fresh);
+    const res = await deliver(trigger.id, BODY, CHEAP, fresh);
+    await fresh.close();
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error.code).toBe('TOO_MANY_REQUESTS');
   });
 
   it('still limits one address across many trigger ids', async () => {
@@ -591,7 +713,7 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
       const res = await deliver(randomUUID(), BODY, CHEAP, fresh);
       expect(res.statusCode, `request ${i + 1}`).toBe(401);
     }
-    expectHouse429(await deliver(randomUUID(), BODY, CHEAP, fresh));
+    expectHouse429(await deliver(randomUUID(), BODY, CHEAP, fresh), 'INTERNAL_ERROR');
     expect((await deliver(trigger.id, BODY, CHEAP, fresh)).statusCode).toBe(429);
     // Another address is not slowed.
     expect((await fromElsewhere(trigger.id)).statusCode).toBe(401);

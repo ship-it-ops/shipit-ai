@@ -1,10 +1,10 @@
 // A trigger's inbound webhook (mounted /api/triggers): POST /:id/webhook.
 //
-// Public: require-auth's PUBLIC_PATH_PATTERNS let this path through without a
-// session, so the HMAC signature is the entire authentication. The handler's
-// numbered steps are the security boundary and their order matters: nothing is
-// parsed before the signature is verified, an unknown trigger cannot be told
-// from a bad signature, and nothing the caller sent is logged. Read the
+// Public: require-auth's PUBLIC_PATH_PATTERNS let a POST to this path through
+// without a session, so the HMAC signature is the entire authentication. The
+// handler's numbered steps are the security boundary and their order matters:
+// nothing is parsed before the signature is verified, an unknown trigger cannot
+// be told from a bad signature, and nothing the caller sent is logged. Read the
 // comments before reordering anything.
 //
 // Its own plugin, so that its parser, which hands the handler the raw bytes,
@@ -45,6 +45,48 @@ function unavailable(reply: FastifyReply, message: string, checks: AiCheck[]): F
 
 const failingChecks = (status: AiStatus | null): AiCheck[] =>
   status ? blockingChecks(status) : [NOT_SET_UP];
+
+// The same answer for every id, so a database error tells nothing about which
+// exist. The log line has the id and the message only: a database error object
+// can quote what it was given, and that may be the body.
+function databaseDown(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  triggerId: string,
+  err: unknown,
+): FastifyReply {
+  request.log.error(
+    { triggerId, error: err instanceof Error ? err.message : String(err) },
+    'trigger webhook: the database failed',
+  );
+  return unavailable(reply, 'The trigger store is not reachable right now.', [
+    { name: 'database', ok: false, detail: 'The database is not reachable.' },
+  ]);
+}
+
+/**
+ * Whether any string or key in a parsed JSON value holds U+0000, which
+ * Postgres cannot store in text or jsonb. Iterative, so deep nesting cannot
+ * overflow the stack; it visits each value once, and a value takes at least
+ * one byte of a body of at most BODY_LIMIT bytes, so the walk is bounded.
+ */
+function holdsNul(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (typeof next === 'string') {
+      if (next.includes('\u0000')) return true;
+    } else if (Array.isArray(next)) {
+      for (const item of next) pending.push(item);
+    } else if (next !== null && typeof next === 'object') {
+      for (const [key, inner] of Object.entries(next)) {
+        if (key.includes('\u0000')) return true;
+        pending.push(inner);
+      }
+    }
+  }
+  return false;
+}
 
 /** The X-ShipIt-Delivery value, null when none was sent; not ok when it was sent twice or is not 1 to 200 characters. */
 function readDelivery(request: FastifyRequest): { ok: true; id: string | null } | { ok: false } {
@@ -128,6 +170,7 @@ const triggerWebhookRoutes: FastifyPluginAsync = async (server) => {
     });
     throw Object.assign(new Error(`Rate limit exceeded, retry in ${limit.ttlInSeconds} seconds`), {
       statusCode: 429,
+      code: 'TOO_MANY_REQUESTS',
     });
   };
 
@@ -163,9 +206,16 @@ const triggerWebhookRoutes: FastifyPluginAsync = async (server) => {
       }
 
       // ── 3. The trigger and its sealed secret. Every way this fails gets the
-      //       answer a bad signature gets, so which ids exist stays unknown.
+      //       answer a bad signature gets, so which ids exist stays unknown;
+      //       a database error is one answer for every id.
       const { id } = request.params;
-      const [trigger, sealed] = await Promise.all([store.get(id), store.sealedSecret(id)]);
+      let trigger: Awaited<ReturnType<typeof store.get>>;
+      let sealed: Awaited<ReturnType<typeof store.sealedSecret>>;
+      try {
+        [trigger, sealed] = await Promise.all([store.get(id), store.sealedSecret(id)]);
+      } catch (err) {
+        return databaseDown(request, reply, id, err);
+      }
       if (!trigger || trigger.kind !== 'webhook' || !sealed) return refuse(reply);
       let secret: string;
       try {
@@ -184,12 +234,21 @@ const triggerWebhookRoutes: FastifyPluginAsync = async (server) => {
 
       // Verified: from here on the request comes from whoever holds the secret.
 
-      // ── 5. Only now are the bytes parsed. Any JSON value is a body.
+      // ── 5. Only now are the bytes parsed. Any JSON value is a body, except
+      //       one the run's input cannot store.
       let body: unknown;
       try {
         body = JSON.parse(raw.toString('utf8'));
       } catch {
         return fail(reply, 400, 'INVALID_BODY', 'The body must be JSON.');
+      }
+      if (holdsNul(body)) {
+        return fail(
+          reply,
+          400,
+          'INVALID_BODY',
+          'The body contains a character the server cannot store (U+0000).',
+        );
       }
 
       // ── 6. The delivery id is the dedupe key. Without one every delivery is
@@ -217,11 +276,16 @@ const triggerWebhookRoutes: FastifyPluginAsync = async (server) => {
 
       // ── 8. Fire. No transaction is held here: the firer locks the trigger's
       //       row on a connection of its own.
-      const result = await firer.fire({
-        triggerId: trigger.id,
-        dedupeKey: delivery.id ?? randomUUID(),
-        state: { body, deliveryId: delivery.id },
-      });
+      let result: FireResult;
+      try {
+        result = await firer.fire({
+          triggerId: trigger.id,
+          dedupeKey: delivery.id ?? randomUUID(),
+          state: { body, deliveryId: delivery.id },
+        });
+      } catch (err) {
+        return databaseDown(request, reply, trigger.id, err);
+      }
       // The trigger, the outcome and the run: never the secret, the signature,
       // the delivery id or the body.
       request.log.info(
