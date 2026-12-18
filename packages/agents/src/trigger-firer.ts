@@ -20,7 +20,7 @@ export interface FireRequest {
   dedupeKey: string;
   /** What the template reads: { schedule: { firedAt } }, { body, deliveryId } or { run: { id, agentId, status, output, error } }. */
   state: Record<string, unknown>;
-  /** run_completed only: the run that finished. */
+  /** run_completed only, and required there: the run that finished. Ignored for other kinds. */
   sourceRunId?: string;
 }
 
@@ -36,6 +36,8 @@ export interface TriggerFirerOptions {
   models: ReadonlyArray<{ key: string }>;
   maxRunsPerHour: number;
   maxChainDepth: number;
+  /** Where a run that could not be queued is reported. Defaults to console.warn. */
+  log?: (message: string) => void;
 }
 
 type Dropped = { outcome: Exclude<FiringOutcome, 'started'>; detail: string };
@@ -125,29 +127,45 @@ async function readSource(
  * run stays taken. A firing that is dropped records why and leaves its key
  * free, so the same delivery can be sent again. A firing whose run could not
  * be queued fails that run and deletes its firing row, so its key is free too.
+ *
+ * fire() works on a connection of its own: it locks the trigger's row, and the
+ * run it inserts references the source run's row. A caller must not call it
+ * while holding a lock on either row, or the firing waits forever.
  */
 export class TriggerFirer {
   private readonly triggers: TriggerStore;
   private readonly agents: AgentStore;
   private readonly runs: RunStore;
+  private readonly log: (message: string) => void;
 
   constructor(private readonly opts: TriggerFirerOptions) {
     this.triggers = new TriggerStore(opts.db);
     this.agents = new AgentStore(opts.db);
     this.runs = new RunStore(opts.db);
+    this.log = opts.log ?? console.warn;
   }
 
   async fire(request: FireRequest): Promise<FireResult> {
     const trigger = await this.triggers.get(request.triggerId);
     if (!trigger) return { outcome: 'not_found' };
+    // Without its source run a chain firing would pass every chain guard.
+    let sourceRunId: string | null = null;
+    if (trigger.kind === 'run_completed') {
+      if (request.sourceRunId === undefined) {
+        throw new Error('A run_completed trigger needs the run that finished.');
+      }
+      sourceRunId = request.sourceRunId;
+    }
     const prepared = await this.prepare(trigger, request.state);
     const result = await this.opts.db.tx((client) =>
-      this.record(client, trigger, request, prepared),
+      this.record(client, trigger, request.dedupeKey, sourceRunId, prepared),
     );
     if (result.outcome !== 'started') return result;
     try {
       await this.opts.queue.enqueue(result.runId);
-    } catch {
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.log(`trigger ${trigger.id}: run ${result.runId} could not be queued: ${reason}`);
       // A run nobody will pick up must not sit queued, and the delivery must
       // be able to try again.
       await this.runs.finish(result.runId, {
@@ -196,25 +214,29 @@ export class TriggerFirer {
   private async record(
     client: SqlClient,
     trigger: TriggerRecord,
-    request: FireRequest,
+    dedupeKey: string,
+    sourceRunId: string | null,
     prepared: Prepared,
   ): Promise<FireResult> {
-    const locked = await client.query<{ enabled: boolean }>(
-      'SELECT enabled FROM triggers WHERE id = $1 FOR UPDATE',
+    // The write policy is read again here: an administrator may have tightened
+    // it while this firing waited for its turn.
+    const locked = await client.query<{ enabled: boolean; write_policy: RunWritePolicy }>(
+      'SELECT enabled, write_policy FROM triggers WHERE id = $1 FOR UPDATE',
       [trigger.id],
     );
-    if (!locked.rows[0]) return { outcome: 'not_found' };
-    if (!locked.rows[0].enabled) return { outcome: 'disabled' };
+    const row = locked.rows[0];
+    if (!row) return { outcome: 'not_found' };
+    if (!row.enabled) return { outcome: 'disabled' };
 
-    const claimed = await client.query(CLAIM_KEY, [trigger.id, request.dedupeKey]);
+    const claimed = await client.query(CLAIM_KEY, [trigger.id, dedupeKey]);
     if (claimed.rows.length === 0) return { outcome: 'duplicate' };
 
-    const decision = await this.decide(client, trigger, request, prepared);
+    const decision = await this.decide(client, trigger.id, dedupeKey, sourceRunId, prepared);
     if ('outcome' in decision) {
       await client.query(
         `UPDATE trigger_firings SET outcome = $3, detail = $4
           WHERE trigger_id = $1 AND dedupe_key = $2`,
-        [trigger.id, request.dedupeKey, decision.outcome, decision.detail],
+        [trigger.id, dedupeKey, decision.outcome, decision.detail],
       );
       return decision;
     }
@@ -225,15 +247,16 @@ export class TriggerFirer {
       triggerKind: trigger.kind,
       triggeredBy: `trigger:${trigger.id}`,
       mode: 'task',
-      writePolicy: decision.writePolicy,
+      // The stricter of the trigger's policy and the source run's (spec §Tool gateway, ceiling 2).
+      writePolicy: decision.sourceAsks ? 'always_ask' : row.write_policy,
       input: storedInput(decision.input),
       messages: [openingMessage(decision.input, decision.asData)],
       triggerId: trigger.id,
-      sourceRunId: request.sourceRunId ?? null,
+      sourceRunId,
     });
     await client.query(
       'UPDATE trigger_firings SET run_id = $3 WHERE trigger_id = $1 AND dedupe_key = $2',
-      [trigger.id, request.dedupeKey, run.id],
+      [trigger.id, dedupeKey, run.id],
     );
     return { outcome: 'started', runId: run.id };
   }
@@ -241,14 +264,15 @@ export class TriggerFirer {
   /** The first reason to drop the firing, or what its run starts with. */
   private async decide(
     client: SqlClient,
-    trigger: TriggerRecord,
-    request: FireRequest,
+    triggerId: string,
+    dedupeKey: string,
+    sourceRunId: string | null,
     prepared: Prepared,
-  ): Promise<Dropped | (Ready & { writePolicy: RunWritePolicy })> {
+  ): Promise<Dropped | (Ready & { sourceAsks: boolean })> {
     if (!prepared.ok) return { outcome: 'skipped', detail: prepared.detail };
-    let writePolicy = trigger.writePolicy;
-    if (request.sourceRunId !== undefined) {
-      const source = await readSource(client, request.sourceRunId, prepared.agentId);
+    let sourceAsks = false;
+    if (sourceRunId !== null) {
+      const source = await readSource(client, sourceRunId, prepared.agentId);
       if (!source) return { outcome: 'skipped', detail: 'The source run no longer exists.' };
       if (source.agentInChain) {
         return { outcome: 'loop_blocked', detail: 'The agent is already in this chain.' };
@@ -256,17 +280,16 @@ export class TriggerFirer {
       if (source.chainDepth + 1 > this.opts.maxChainDepth) {
         return {
           outcome: 'loop_blocked',
-          detail: `The chain reached its limit of ${this.opts.maxChainDepth} runs.`,
+          detail: `The chain reached its limit of ${this.opts.maxChainDepth} follow-on runs.`,
         };
       }
-      // The stricter of the trigger's policy and the source run's (spec §Tool gateway, ceiling 2).
-      if (source.writePolicy === 'always_ask') writePolicy = 'always_ask';
+      sourceAsks = source.writePolicy === 'always_ask';
     }
     const { rows } = await client.query<{ started: number }>(
       `SELECT count(*)::integer AS started FROM trigger_firings
         WHERE trigger_id = $1 AND dedupe_key <> $2 AND outcome = 'started'
           AND fired_at > now() - interval '1 hour'`,
-      [trigger.id, request.dedupeKey],
+      [triggerId, dedupeKey],
     );
     if (rows[0]!.started >= this.opts.maxRunsPerHour) {
       return {
@@ -274,6 +297,6 @@ export class TriggerFirer {
         detail: `More than ${this.opts.maxRunsPerHour} runs in an hour.`,
       };
     }
-    return { ...prepared, writePolicy };
+    return { ...prepared, sourceAsks };
   }
 }

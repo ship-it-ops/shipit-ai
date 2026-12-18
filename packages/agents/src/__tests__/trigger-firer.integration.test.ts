@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { AgentStore } from '../agent-store.js';
+import { createDb, createPool, type SqlClient } from '../db.js';
 import type { AgentDefinition } from '../definition.js';
 import { MAX_INPUT_JSON, MAX_INPUT_TEXT } from '../run-input.js';
 import { RunStore, type RunRecord, type RunWritePolicy } from '../run-store.js';
@@ -55,6 +56,8 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
   let firer: TriggerFirer;
   let agentId: string;
   let triggerId: string;
+  let logged: string[];
+  let searchPath: string;
   let slugs = 0;
 
   const makeFirer = (opts: Partial<TriggerFirerOptions> = {}) =>
@@ -64,6 +67,7 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
       models: [{ key: 'gemini' }],
       maxRunsPerHour: 60,
       maxChainDepth: 10,
+      log: (message) => logged.push(message),
       ...opts,
     });
 
@@ -169,11 +173,63 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
   const finish = async (id: string, output: unknown) =>
     (await runs.finish(id, { status: 'succeeded', output }))!;
 
+  /** Waits until `count` connections are queued, directly or not, behind the backend `holder`. */
+  const waitUntilBlocked = async (holder: number, count: number) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { rows } = await database.db.query<{ blocked: number }>(
+        `WITH RECURSIVE blocked AS (
+           SELECT pid FROM pg_stat_activity WHERE $1::integer = ANY (pg_blocking_pids(pid))
+           UNION
+           SELECT a.pid FROM pg_stat_activity a
+             JOIN blocked b ON b.pid = ANY (pg_blocking_pids(a.pid))
+         )
+         SELECT count(*)::integer AS blocked FROM blocked`,
+        [holder],
+      );
+      if (rows[0]!.blocked >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Expected ${count} connections waiting for the trigger's row lock.`);
+  };
+
+  /**
+   * Holds the trigger's row lock on a connection of its own while `fire` starts,
+   * waits until `waiting` connections are queued behind it, runs `meanwhile` in
+   * the locking transaction, commits, and returns what `fire` resolved to.
+   */
+  const behindLock = async <T>(
+    id: string,
+    waiting: number,
+    fire: () => Promise<T>,
+    meanwhile: (sql: SqlClient) => Promise<unknown> = async () => undefined,
+  ): Promise<T> => {
+    const pool = createPool({ connectionString: DATABASE_TEST_URL!, max: 1, searchPath });
+    try {
+      const { started } = await createDb(pool).tx(async (sql) => {
+        await sql.query('SELECT 1 FROM triggers WHERE id = $1 FOR UPDATE', [id]);
+        const { rows } = await sql.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const firing = fire();
+        firing.catch(() => undefined); // awaited after the commit
+        await waitUntilBlocked(rows[0]!.pid, waiting);
+        await meanwhile(sql);
+        // Wrapped: a promise returned from here would be awaited before the commit.
+        return { started: firing };
+      });
+      return await started;
+    } finally {
+      await pool.end();
+    }
+  };
+
   beforeAll(async () => {
     database = await createMigratedTestDatabase();
     agents = new AgentStore(database.db);
     runs = new RunStore(database.db);
     triggers = new TriggerStore(database.db);
+    const { rows } = await database.db.query<{ schema: string }>(
+      'SELECT current_schema() AS schema',
+    );
+    searchPath = `${rows[0]!.schema},public`;
   });
 
   afterAll(async () => {
@@ -184,6 +240,7 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
     await database.db.query('DELETE FROM triggers');
     await database.db.query('DELETE FROM runs');
     queue = new RecordingQueue();
+    logged = [];
     firer = makeFirer();
     agentId = await makeAgent();
     triggerId = await makeTrigger();
@@ -244,6 +301,39 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
     expect(results.map((r) => r.outcome).sort()).toEqual(['duplicate', 'started']);
     expect((await runs.list()).total).toBe(1);
     expect(queue.enqueued).toHaveLength(1);
+  });
+
+  it('keeps the hourly limit exact when different keys fire at once', async () => {
+    const limited = makeFirer({ maxRunsPerHour: 1 });
+    const results = await behindLock(triggerId, 2, () =>
+      Promise.all([limited.fire(req('a')), limited.fire(req('b'))]),
+    );
+    expect(results.map((r) => r.outcome).sort()).toEqual(['rate_limited', 'started']);
+    expect((await runs.list()).total).toBe(1);
+  });
+
+  it('answers not_found when the trigger is deleted while a firing waits', async () => {
+    const result = await behindLock(
+      triggerId,
+      1,
+      () => firer.fire(req('k1')),
+      (sql) => sql.query('DELETE FROM triggers WHERE id = $1', [triggerId]),
+    );
+    expect(result).toEqual({ outcome: 'not_found' });
+    expect(await firingFor(triggerId, 'k1')).toBeUndefined();
+    expect((await runs.list()).total).toBe(0);
+    expect(queue.enqueued).toEqual([]);
+  });
+
+  it('uses the write policy the trigger has when the firing takes its turn', async () => {
+    const result = await behindLock(
+      triggerId,
+      1,
+      () => firer.fire(req('k1')),
+      (sql) =>
+        sql.query(`UPDATE triggers SET write_policy = 'always_ask' WHERE id = $1`, [triggerId]),
+    );
+    expect((await runs.get(runId(result)))!.writePolicy).toBe('always_ask');
   });
 
   it('records nothing for a disabled trigger', async () => {
@@ -330,6 +420,7 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
   it('releases the key when the run cannot be queued', async () => {
     queue.failing = true;
     expect(await firer.fire(req('k'))).toEqual({ outcome: 'queue_unavailable' });
+    expect(logged).toHaveLength(1);
     const failed = (await runs.list({ status: 'failed' })).items[0]!;
     expect(failed.error).toEqual({ code: 'INTERNAL', message: 'The run could not be queued.' });
     expect(await firingFor(triggerId, 'k')).toBeUndefined();
@@ -338,6 +429,15 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
     expect(retried.outcome).toBe('started');
     expect((await runs.list({ status: 'failed' })).total).toBe(1);
     expect(await firingFor(triggerId, 'k')).toMatchObject({ run_id: runId(retried) });
+  });
+
+  it('logs why a run could not be queued', async () => {
+    queue.failing = true;
+    expect(await firer.fire(req('k'))).toEqual({ outcome: 'queue_unavailable' });
+    const failed = (await runs.list({ status: 'failed' })).items[0]!;
+    expect(logged).toEqual([
+      `trigger ${triggerId}: run ${failed.id} could not be queued: The queue is not reachable.`,
+    ]);
   });
 
   it('hands the input over as data unless the template has no placeholder', async () => {
@@ -440,7 +540,7 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
 
       expect(await fireAfter(short, await chainTrigger(c, d), cRun)).toEqual({
         outcome: 'loop_blocked',
-        detail: 'The chain reached its limit of 2 runs.',
+        detail: 'The chain reached its limit of 2 follow-on runs.',
       });
       expect((await runs.list({ agentId: d })).total).toBe(0);
     });
@@ -470,6 +570,25 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
         }),
       ).toEqual({ outcome: 'skipped', detail: 'The source run no longer exists.' });
       expect((await runs.list({ agentId: b })).total).toBe(0);
+    });
+
+    it('refuses to fire a run_completed trigger without its source run', async () => {
+      const b = await makeAgent();
+      const id = await chainTrigger(agentId, b);
+      await expect(
+        firer.fire({ triggerId: id, dedupeKey: 'k1', state: { run: { output: 'x' } } }),
+      ).rejects.toThrow('A run_completed trigger needs the run that finished.');
+      expect(await firingFor(id, 'k1')).toBeUndefined();
+      expect((await runs.list()).total).toBe(0);
+    });
+
+    it('ignores a source run on a trigger of another kind', async () => {
+      // A run of the schedule's own target: as a chain, this would be a loop.
+      const source = await finishedRun(agentId, { text: 'earlier' });
+      const run = (await runs.get(
+        runId(await firer.fire({ ...req('k1'), sourceRunId: source.id })),
+      ))!;
+      expect(run).toMatchObject({ triggerKind: 'schedule', sourceRunId: null, chainDepth: 0 });
     });
   });
 });
