@@ -58,7 +58,10 @@ export const WRITE_OPTIONS: Array<{ value: WritePolicy; label: string }> = [
 const PLACEHOLDERS: Record<TriggerKind, { name: string; meaning: string }> = {
   schedule: { name: '{{ schedule.firedAt }}', meaning: 'the time it fired' },
   webhook: { name: '{{ body }}', meaning: 'the body that was delivered' },
-  run_completed: { name: '{{ run.output }}', meaning: 'the other run’s answer' },
+  run_completed: {
+    name: '{{ run.output }}',
+    meaning: 'the other run’s answer, and {{ run.error.message }} for why it failed',
+  },
 };
 
 const FIELDS = new Set(['config.cron', 'config.timezone', 'config.sourceId', 'inputTemplate']);

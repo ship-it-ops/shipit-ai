@@ -123,6 +123,8 @@ describe('TriggerDialog', () => {
     expect(screen.getByRole('option', { name: 'Scribe' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Triage' })).not.toBeInTheDocument();
     expect(screen.getByText(/\{\{ run\.output \}\}/)).toBeInTheDocument();
+    // Following a failure: the hint says where the failure is.
+    expect(screen.getByText(/\{\{ run\.error\.message \}\}/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create trigger' })).toBeDisabled();
 
     await userEvent.selectOptions(screen.getByLabelText('Agent'), 'a2');
