@@ -119,6 +119,7 @@ describe('TriggerDialog', () => {
     open();
     await userEvent.click(screen.getByRole('radio', { name: 'After another agent' }));
     await screen.findByRole('option', { name: 'Digest' });
+    expect(listAgents).toHaveBeenCalledWith({ limit: 200 });
     expect(screen.getByRole('option', { name: 'Scribe' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Triage' })).not.toBeInTheDocument();
     expect(screen.getByText(/\{\{ run\.output \}\}/)).toBeInTheDocument();

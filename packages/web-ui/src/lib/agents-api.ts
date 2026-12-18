@@ -385,8 +385,11 @@ export const fetchModels = () => request<ModelCatalog>('/api/ai/models');
 
 export const fetchTools = () => request<{ tools: ToolInfo[] }>('/api/tools');
 
-export const listAgents = (opts: { includeArchived?: boolean } = {}) =>
-  request<Page<Agent>>(`/api/agents${query({ includeArchived: opts.includeArchived })}`);
+/** Without a limit the server answers with its first 50; it gives at most 200. */
+export const listAgents = (opts: { includeArchived?: boolean; limit?: number } = {}) =>
+  request<Page<Agent>>(
+    `/api/agents${query({ includeArchived: opts.includeArchived, limit: opts.limit })}`,
+  );
 
 export const getAgent = (id: string) => request<Agent>(`/api/agents/${encodeURIComponent(id)}`);
 

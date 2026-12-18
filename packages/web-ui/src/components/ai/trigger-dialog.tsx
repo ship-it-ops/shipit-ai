@@ -71,7 +71,7 @@ const text = (value: unknown, fallback: string) => (typeof value === 'string' ? 
 
 export function TriggerDialog({ agent, trigger, open, onClose, onSaved }: TriggerDialogProps) {
   const queryClient = useQueryClient();
-  const agents = useAgents();
+  const agents = useAgents({ limit: 200 });
   const status = useAiStatus();
 
   const initial = {

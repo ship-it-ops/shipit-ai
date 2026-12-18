@@ -7,6 +7,7 @@ import {
   fetchAiStatus,
   getAgent,
   getRunMessages,
+  listAgents,
   listRuns,
   publishAgent,
   rotateTriggerSecret,
@@ -157,6 +158,15 @@ describe('agents API client', () => {
       draft: true,
     });
     expect(run.id).toBe('r1');
+  });
+
+  it('asks for a page of agents of the size given', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
+    await listAgents({ limit: 200 });
+    expect(lastCall().url).toMatch(/\/api\/agents\?limit=200$/);
+    vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
+    await listAgents();
+    expect(lastCall().url).toMatch(/\/api\/agents$/);
   });
 
   it('lists runs with only the filters given', async () => {

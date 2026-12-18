@@ -117,6 +117,7 @@ describe('AgentTriggers', () => {
     expect(schedule).toHaveTextContent('As granted');
     expect(schedule).toHaveTextContent(new Date(STARTED.firedAt).toLocaleString());
     expect(listTriggers).toHaveBeenCalledWith('a1');
+    expect(listAgents).toHaveBeenCalledWith({ limit: 200 });
 
     const webhook = await rowFor('A webhook is delivered');
     expect(webhook).toHaveTextContent('Always ask first');
@@ -226,11 +227,22 @@ describe('AgentTriggers', () => {
     expect(client.getMutationCache().getAll()).toHaveLength(0);
   });
 
-  it('shows the secret that replaces a webhook’s old one', async () => {
+  it('asks before replacing a webhook secret', async () => {
     withItems(WEBHOOK);
     vi.mocked(rotateTriggerSecret).mockResolvedValue({ ...WEBHOOK, secret: 'shh-2', revision: 4 });
     renderWithQuery(<AgentTriggers agent={AGENT} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Replace secret' }));
+    let dialog = screen.getByRole('dialog', { name: "Replace this webhook's secret?" });
+    expect(dialog).toHaveTextContent(
+      'Senders using the current secret are refused from the moment you replace it, until they switch to the new one.',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(rotateTriggerSecret).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Replace secret' }));
+    dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Replace secret' }));
     expect(rotateTriggerSecret).toHaveBeenCalledWith('t2', 3);
     expect(await screen.findByRole('dialog', { name: 'Webhook secret' })).toHaveTextContent(
       'shh-2',
@@ -244,6 +256,9 @@ describe('AgentTriggers', () => {
     const replace = await screen.findByRole('button', { name: 'Replace secret' });
     vi.mocked(listTriggers).mockRejectedValue(new Error('The API is away.'));
     await userEvent.click(replace);
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Replace secret' }),
+    );
     expect(await screen.findByText('The API is away.')).toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Webhook secret' })).toHaveTextContent('shh-2');
   });

@@ -31,10 +31,11 @@ type NewSecret = { url: string; secret: string };
 export function AgentTriggers({ agent }: { agent: Agent }) {
   const queryClient = useQueryClient();
   const triggers = useTriggers(agent.id);
-  const agents = useAgents();
+  const agents = useAgents({ limit: 200 });
   // `null` closed; `{ trigger: null }` adding one.
   const [editing, setEditing] = useState<{ trigger: Trigger | null } | null>(null);
   const [deleting, setDeleting] = useState<Trigger | null>(null);
+  const [replacing, setReplacing] = useState<Trigger | null>(null);
   // Held here only, never in the query cache, and dropped with the panel.
   const [newSecret, setNewSecret] = useState<NewSecret | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +67,13 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
   };
 
   // Not on `isError` alone: a failed reload must not take a new secret off screen.
+  const replaceSecret = (trigger: Trigger) =>
+    void act(trigger.id, async () => {
+      const saved = await rotateTriggerSecret(trigger.id, trigger.revision);
+      setReplacing(null);
+      showSecret(saved);
+    }).then(() => setReplacing(null));
+
   if (!triggers.data) {
     return triggers.isError ? (
       <Banner tone="err">{triggers.error.message}</Banner>
@@ -165,11 +173,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                     size="sm"
                     variant="ghost"
                     disabled={busy !== null}
-                    onClick={() =>
-                      void act(t.id, async () => {
-                        showSecret(await rotateTriggerSecret(t.id, t.revision));
-                      })
-                    }
+                    onClick={() => setReplacing(t)}
                   >
                     Replace secret
                   </Button>
@@ -232,6 +236,36 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                 }
               >
                 Delete
+              </Button>
+            </div>
+          }
+        />
+      )}
+      {replacing && (
+        <Dialog
+          open
+          // Stays while the answer is on its way, so the new secret has a tab to show on.
+          onOpenChange={(open) => !open && busy === null && setReplacing(null)}
+          title="Replace this webhook's secret?"
+          description="Senders using the current secret are refused from the moment you replace it, until they switch to the new one."
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => setReplacing(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                loading={busy === replacing.id}
+                disabled={busy !== null}
+                onClick={() => replaceSecret(replacing)}
+              >
+                Replace secret
               </Button>
             </div>
           }
