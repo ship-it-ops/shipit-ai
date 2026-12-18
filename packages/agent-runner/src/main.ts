@@ -26,6 +26,7 @@ import { waitForSchema } from './process/prerequisites.js';
 import { RedisRunEvents } from './process/run-events.js';
 import { RunWorker } from './process/run-worker.js';
 import { graphTools } from './tools/graph-tools.js';
+import { RunCompletedSweep } from './triggers/run-completed-sweep.js';
 import { Schedules } from './triggers/schedules.js';
 
 function idle(reason: string): void {
@@ -62,6 +63,19 @@ async function main(): Promise<void> {
     config.backend.neo4j.password,
   );
 
+  const queue = new RunQueue({ redisUrl: config.backend.redis.url });
+  const triggers = new TriggerStore(db);
+  const warn = (message: string) => console.warn(`Agent runner: ${message}`);
+  const firer = new TriggerFirer({
+    db,
+    queue,
+    models: ai.models,
+    maxRunsPerHour: ai.triggers.maxRunsPerHour,
+    maxChainDepth: ai.triggers.maxChainDepth,
+    log: warn,
+  });
+  const sweep = new RunCompletedSweep({ triggers, runs, firer, log: warn });
+
   const loop = new AgentLoop({
     runs,
     model: new VertexModelClient({ project: ai.vertex.project, location: ai.vertex.location }),
@@ -71,8 +85,9 @@ async function main(): Promise<void> {
     toolResultChars: ai.limits.toolResultChars,
     owner,
     publish: (event) => events.publish(event),
+    // A chain's next step starts at once, not at the sweep's next tick.
+    onRunFinished: () => void sweep.sweep(),
   });
-  const queue = new RunQueue({ redisUrl: config.backend.redis.url });
   const worker = new RunWorker({
     redisUrl: config.backend.redis.url,
     concurrency: ai.runner.concurrency,
@@ -86,35 +101,23 @@ async function main(): Promise<void> {
     chatIdleMinutes: ai.limits.chatIdleMinutes,
   });
   housekeeping.start();
-  const warn = (message: string) => console.warn(`Agent runner: ${message}`);
-  const firer = new TriggerFirer({
-    db,
-    queue,
-    models: ai.models,
-    maxRunsPerHour: ai.triggers.maxRunsPerHour,
-    maxChainDepth: ai.triggers.maxChainDepth,
-    log: warn,
-  });
   const schedules = new Schedules({
     redisUrl: config.backend.redis.url,
-    triggers: new TriggerStore(db),
+    triggers,
     firer,
     log: warn,
   });
-  // Never rejects; with Redis down it gives up waiting and keeps trying.
-  await schedules.start();
-  console.log(
-    `Agent runner ${owner} working (concurrency ${ai.runner.concurrency}, ${ai.models.length} models).`,
-  );
-
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`Agent runner received ${signal}, shutting down...`);
     try {
       // First, so no new firing starts a run while the rest shuts down.
+      sweep.stop();
       await schedules.close();
       housekeeping.stop();
       // Waits for runs in progress; a run cut off later resumes on another worker.
       await worker.close();
+      // A sweep in flight still needs the queue and the database.
+      await sweep.settled();
       await queue.close();
       await redis.quit();
       await neo4j.close();
@@ -126,6 +129,15 @@ async function main(): Promise<void> {
   };
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
+
+  // The worker is already taking runs, so the handlers above come before any
+  // wait: a signal during start-up must still shut down cleanly.
+  sweep.start();
+  // Never rejects; with Redis down it gives up waiting and keeps trying.
+  await schedules.start();
+  console.log(
+    `Agent runner ${owner} working (concurrency ${ai.runner.concurrency}, ${ai.models.length} models).`,
+  );
 }
 
 void main().catch((err) => {

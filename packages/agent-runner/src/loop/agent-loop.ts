@@ -57,6 +57,8 @@ export interface AgentLoopOptions {
   renewEveryMs?: number;
   now?: () => Date;
   publish?: (event: RunEvent) => void;
+  /** Called once a run has ended (succeeded, failed or cancelled), after the status was published. */
+  onRunFinished?: (run: RunRecord) => void;
   log?: (message: string) => void;
 }
 
@@ -543,7 +545,7 @@ export class AgentLoop implements AgentRuntime {
     outcome: { status: 'succeeded'; output: unknown } | { status: 'cancelled' },
   ): Promise<ProcessOutcome> {
     const done = await this.opts.runs.finish(run.id, outcome, holder);
-    if (done) this.publish({ runId: run.id, status: done.status });
+    if (done) this.announceEnd(done);
     return 'finished';
   }
 
@@ -558,8 +560,18 @@ export class AgentLoop implements AgentRuntime {
       { status: 'failed', error: { code, message } },
       holder,
     );
-    if (done) this.publish({ runId: run.id, status: done.status });
+    if (done) this.announceEnd(done);
     return 'finished';
+  }
+
+  /** The run is over: its status goes out, then whoever waits for finished runs hears. */
+  private announceEnd(run: RunRecord): void {
+    this.publish({ runId: run.id, status: run.status });
+    try {
+      this.opts.onRunFinished?.(run);
+    } catch (err) {
+      this.log(`run ${run.id}: onRunFinished failed: ${(err as Error).message}`);
+    }
   }
 
   private stopFor(signal: AbortSignal): AbortReason | null {
