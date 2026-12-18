@@ -200,6 +200,16 @@ describe('require-auth preHandler — auth enabled', () => {
     expect(response.json().error.code).toBe('INVALID_SIGNATURE');
   });
 
+  it('keeps a GET to the webhook path behind sign-in', async () => {
+    // Only a POST is public: a later route on the same path must not be opened by accident.
+    const response = await server.inject({
+      method: 'GET',
+      url: `/api/triggers/${TRIGGER_ID}/webhook`,
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('AUTH_REQUIRED');
+  });
+
   it.each([
     '/api/triggers',
     `/api/triggers/${TRIGGER_ID}`,
