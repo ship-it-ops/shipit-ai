@@ -94,3 +94,5 @@ export type {
   TriggerWithLastFiring,
   UpdateTriggerPatch,
 } from './trigger-store.js';
+export { TriggerFirer } from './trigger-firer.js';
+export type { FireRequest, FireResult, TriggerFirerOptions } from './trigger-firer.js';

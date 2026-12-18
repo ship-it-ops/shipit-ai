@@ -339,7 +339,10 @@ export class RunStore {
     return this.db.tx((client) => this.createIn(client, input));
   }
 
-  /** create() inside the caller's transaction. */
+  /**
+   * create() inside the caller's transaction. The client must be inside a
+   * transaction: the run and its messages are written one after the other.
+   */
   async createIn(client: SqlClient, input: CreateRunInput): Promise<RunRecord> {
     const id: string = randomUUID();
     let rootRunId = id;
