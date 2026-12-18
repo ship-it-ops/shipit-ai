@@ -154,11 +154,13 @@ runs, archive), the tools-and-permissions matrix, the test panel, Ask on the Gra
 the run view, and the off-states from `GET /api/ai/status`. Activity, Tools and Workflows
 stay placeholders until their milestones. Merged to `main` on 2026-12-13 (pull request #159).
 
-**Milestone 2 (triggers and chaining), plan written 2026-12-17, awaiting owner review:**
-`docs/superpowers/plans/2026-12-17-agents-triggers.md`, on branch `agents-triggers`. Schedules,
-API runs with the `agents:run` token scope, signed inbound webhooks, run B after A, the
-Triggers tab and the Activity run list; migration `0005`. Nothing of it is built. Where it
-stands: [agents-milestone-2-triggers](../status/agents-milestone-2-triggers.md).
+**Milestone 2 (triggers and chaining), built on branch `agents-triggers`**, per
+`docs/superpowers/plans/2026-12-17-agents-triggers.md`: schedules, API runs with the
+`agents:run` token scope, signed inbound webhooks, run B after A, the Triggers tab and the
+Activity run list; migration `0005`. Every task was reviewed. The check by hand on a running
+stack is still to do. The spec's "As built in Milestone 2" section says what differs, and
+[infra-agents-triggers](../briefs/infra-agents-triggers.md) asks the infra repo for its part.
+Where it stands: [agents-milestone-2-triggers](../status/agents-milestone-2-triggers.md).
 
 ## Related
 

@@ -978,6 +978,59 @@ true`. A call to a tool that does not exist is audited with `service` and `effec
 - **Open with the owner.** The committed config has `ai.enabled: true`; §Milestones says
   milestones merge behind `false`.
 
+## As built in Milestone 2 (triggers, 2026-12-18)
+
+Where the code that exists differs from, or settles, the text above. The plan
+(`docs/superpowers/plans/2026-12-17-agents-triggers.md`) numbers its decisions D1 to D12.
+
+- **A chain has its own columns (D1).** `runs` has `source_run_id` and `chain_depth`.
+  `parent_run_id` and `depth` stay for agent-as-tool calls, whose cap (`ai.limits.maxDepth`, 3) is not the chain cap (`ai.triggers.maxChainDepth`, 10).
+- **What a firing records (D2).** Stored outcomes are `started`, `rate_limited`,
+  `loop_blocked` and `skipped`, with a `detail` sentence. `duplicate` is an answer, not a
+  row. Only a firing that started a run holds its key, so a dropped or failed delivery can
+  be sent again. Firings are kept until the retention job of Milestone 6 exists.
+- **The `key` check is optional (D3).** `GET /api/ai/status` reports it, but only webhook
+  triggers need the key.
+- **`agents:read` is a token scope too (D4),** beside `agents:run`.
+- **Which finished runs chain (D5).** Only task runs of a published version. A cancelled
+  run never chains. `on: any` means succeeded or failed.
+- **Trigger input is data (D6),** marked as such unless the template has no placeholder.
+- **Targets and kinds (D7).** Triggers target agents only. The `event` kind,
+  `ai.triggers.maxQueuedEvents` and workflow targets are not built; the table's CHECK
+  constraints already allow them.
+- **`cron-parser` (D8)** 4.9.0 is a direct dependency of `@shipit-ai/agents`.
+- **One answer for an unverifiable webhook (D9).** An unknown id, a trigger of another
+  kind and a wrong signature get the same `401`.
+- **A webhook secret can be replaced (D10):** `POST /api/triggers/:id/rotate-secret`.
+- **No trigger on an agent's own runs (D11).** It is refused at save.
+- **Archiving turns triggers off (D12).** A failure to do so is logged and the archive
+  still succeeds.
+
+### Other points that differ
+
+- **Skipped firings.** A blank rendered input, an input over the limit and a source run
+  that no longer exists are each `skipped` with a sentence saying so.
+- **Write policy.** It is read under the firing's row lock, so a change made while a firing
+  waits applies to it.
+- **Queue failure.** A firing whose run cannot be queued deletes the still-queued run and
+  the firing row and answers `queue_unavailable`, so the same key can fire again. If
+  something already took the run, both stay and the firing counts as `started`.
+- **Validation.** A cron that can never fire is refused at save, and so is a blank
+  `inputTemplate`.
+- **Trigger API.** `PUT` changes only the fields named. A trigger can always be turned off,
+  even when its agent or the followed agent is archived. The followed agent is checked on
+  `POST`, and on `PUT` only when the body carries `config`. Definitions are edited without
+  Redis; firing needs the run queue.
+- **Webhook limits.** Two apply: 200 requests a minute per address and 120 a minute per
+  trigger.
+- **Runner.** Schedules reconcile at boot, on `shipit-triggers-changed` and every 60
+  seconds; start waits at most 5 seconds and the runner stays up without Redis. A sweep
+  every 15 seconds, and one as soon as the runner finishes a run, fires `run_completed`
+  triggers, including for runs that finished while it was down (up to a day back, and not
+  before the trigger last changed).
+- **Web UI.** Replacing a secret asks first. The "After another agent" picker lists up to
+  200 agents.
+
 ## To confirm in review
 
 Choices made in this document that the owner has not explicitly seen:

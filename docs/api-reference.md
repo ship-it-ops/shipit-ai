@@ -1,6 +1,6 @@
 # API Reference
 
-The ShipIt-AI API server is Fastify 5. By default it listens on port `3001` (`backend.api.port`); on a deployed instance it is served under the web UI's origin at `/api`. This page lists every route as `packages/api-server/src/server.ts` registers it (101 routes as of 2026-10-06). Shapes come from the handlers and the shared types in `packages/shared/src/types/*-api.ts`; the web UI's `src/lib/api.ts` is the reference client.
+The ShipIt-AI API server is Fastify 5. By default it listens on port `3001` (`backend.api.port`); on a deployed instance it is served under the web UI's origin at `/api`. This page lists every route as `packages/api-server/src/server.ts` registers it (108 routes as of 2026-12-18). Shapes come from the handlers and the shared types in `packages/shared/src/types/*-api.ts`; the web UI's `src/lib/api.ts` is the reference client.
 
 Base URL (local): `http://localhost:3001`
 
@@ -26,7 +26,7 @@ Three modes, resolved per request in this order ([architecture.md](architecture.
 2. **Sign-in off** (`accessControl.auth.enabled: false`, the local default): every request runs as the `frontend.devUser` principal (role `admin`, the capabilities listed there). `/api/tokens` is not registered.
 3. **Sign-in on:** public allow-list → `Authorization: Bearer shipit_pat_<id>.<secret>` → session cookie (`shipit_sid`, 12 h, set by `/api/auth/callback/:provider`) → `401 AUTH_REQUIRED`. An invalid or revoked token is `401 TOKEN_INVALID`; without Neo4j, bearer auth answers `503 TOKEN_AUTH_DISABLED`.
 
-Public allow-list: `/api/health`, `/api/auth/providers`, `/api/auth/login/*`, `/api/auth/callback/*`, `/api/auth/logout`, `/api/mcp/info`, `/api/webhooks/github`.
+Public allow-list: `/api/health`, `/api/auth/providers`, `/api/auth/login/*`, `/api/auth/callback/*`, `/api/auth/logout`, `/api/mcp/info`, `/api/webhooks/github`, `/api/triggers/<uuid>/webhook` (a [trigger's webhook](#trigger-webhook)).
 
 Feature-conditional `503`s: `TOKENS_DISABLED` (sign-in on, no Neo4j), `AI_UNAVAILABLE` (agents without Postgres/Redis or failing checks), `KNOWLEDGE_UNAVAILABLE`, `SETTINGS_DISABLED`, `FEEDBACK_DISABLED`, `CONFIG_EXPORT_DISABLED`, `OIDC_SETTINGS_DISABLED`, `SETUP_DISABLED`, `SERVICE_UNAVAILABLE` (GitHub App services), `MANUAL_EDIT_DISABLED`.
 
@@ -62,7 +62,7 @@ The first-boot wizard ([ADR-026](adrs/ADR-026-first-boot-setup-mode.md)). In set
 
 ## Personal access tokens — `/api/tokens` _(sign-in on only)_
 
-Tokens for the MCP server and `POST /api/query` ([ADR-028](adrs/ADR-028-mcp-token-auth.md)). Scopes: `mcp:invoke` (default), `graph:read`, `catalog:read`, `graph:query`. A caller can only mint scopes they hold themselves — the `member` role holds none of these, so in practice an administrator mints them.
+Tokens for the MCP server, `POST /api/query` and the agent routes ([ADR-028](adrs/ADR-028-mcp-token-auth.md)). Scopes: `mcp:invoke` (default), `graph:read`, `catalog:read`, `graph:query`, `agents:read`, `agents:run`. A caller can only mint scopes they hold themselves: the `member` role holds `graph:read`, `catalog:read`, `agents:read` and `agents:run` of these, so `mcp:invoke` and `graph:query` take an administrator. A token that starts a run needs `agents:run`, and `agents:read` to read the result.
 
 | Method | Path              | Who                      | What it does                           | Request / response                                                                                                                           |
 | ------ | ----------------- | ------------------------ | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -224,32 +224,98 @@ The "Report a problem" widget ([ADR-031](adrs/ADR-031-feedback-widget-service-id
 | GET    | `/api/feedback/config` | `{ enabled }`                                                                                                                                                                           |
 | POST   | `/api/feedback`        | `{ type: 'bug' \| 'feature' \| 'question', title, description, context?, logs? }` → `{ issueUrl, issueNumber }`; `429 RATE_LIMITED`; `503 FEEDBACK_DISABLED`; `502 ISSUE_CREATE_FAILED` |
 
-## AI platform — `/api/ai`, `/api/agents`, `/api/runs`
+## AI platform — `/api/ai`, `/api/agents`, `/api/runs`, `/api/triggers`
 
 Agent definitions and runs ([ADR-034](adrs/ADR-034-agent-platform-v1-foundations.md)). Every route answers `503 AI_UNAVAILABLE` (with the failing `checks`) until Postgres, Redis and the model catalog are in place. Agents carry an integer `revision` as their `ETag`.
 
 An agent definition is `{ instructions, model, effort?, limits: { maxSteps, maxTokens, timeoutSeconds, dailyTokens }, grants: { services: { <service>: { read, write, delete } }, tools: { '<service>.<tool>': 'off' | 'allow' | 'ask' } }, output: { schema | null } }`; limits may not exceed `ai.limits`, and a saver may only grant what they hold (`403 GRANT_EXCEEDS_CAPABILITY`).
 
-| Method | Path                       | Who                                | What it does                                                                                                | Request / response                                                                                                                                                                   |
-| ------ | -------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/api/ai/status`           | any principal                      | Prerequisite checks                                                                                         | `{ available, definitionsAvailable, checks: [{ name: 'enabled' \| 'database' \| 'schema' \| 'models' \| 'runner', ok, detail }] }`                                                   |
-| GET    | `/api/ai/models`           | cap `agents:read`                  | The model catalog                                                                                           | `{ defaultModel, models: [{ key, label, family, contextWindow, tools }] }`                                                                                                           |
-| GET    | `/api/agents`              | cap `agents:read`                  | Lists agents                                                                                                | `includeArchived?`, `limit?`, `offset?` → `{ items: AgentRecord[], total }`                                                                                                          |
-| POST   | `/api/agents`              | cap `agents:write`                 | Creates a draft agent                                                                                       | `{ slug, name, description?, ownerTeamId?, definition }` → `201` + `ETag`; `400 VALIDATION_ERROR` + `issues[]`; `409 SLUG_TAKEN`                                                     |
-| GET    | `/api/agents/:id`          | cap `agents:read`                  | One agent                                                                                                   | `AgentRecord` + `ETag`                                                                                                                                                               |
-| PUT    | `/api/agents/:id`          | cap `agents:write`                 | Updates the draft                                                                                           | `If-Match`; any of `name`, `description`, `ownerTeamId`, `enabled`, `definition`; `409 VERSION_CONFLICT` + `serverRevision` / `BUILTIN_PROTECTED`                                    |
-| POST   | `/api/agents/:id/publish`  | cap `agents:write`                 | Freezes the draft as the next version                                                                       | `If-Match`; `{ note? }` → `{ agent, version }`                                                                                                                                       |
-| DELETE | `/api/agents/:id`          | cap `agents:write`                 | Archives the agent                                                                                          | `If-Match` → `204`                                                                                                                                                                   |
-| GET    | `/api/agents/:id/versions` | cap `agents:read`                  | Published versions                                                                                          | `{ items: [{ agentId, version, definition, note, createdBy, createdAt }] }`                                                                                                          |
-| POST   | `/api/agents/:id/runs`     | cap `agents:run`                   | Creates and queues a run                                                                                    | `{ input: string \| object, mode?: 'task' \| 'chat', draft? }` → `201 RunRecord` + `Location`; `409 AGENT_DISABLED` / `NOT_PUBLISHED` / `MODEL_UNAVAILABLE`; `503 QUEUE_UNAVAILABLE` |
-| GET    | `/api/runs`                | cap `agents:read`                  | Lists runs                                                                                                  | `agentId?`, `status?`, `limit?`, `offset?` → `{ items: RunRecord[], total }`                                                                                                         |
-| GET    | `/api/runs/:id`            | cap `agents:read`                  | One run                                                                                                     | `RunRecord`; content is hidden (`contentHidden: true`) from everyone but the starter, the agent's author and holders of `runs:read_transcript`                                       |
-| GET    | `/api/runs/:id/messages`   | cap `agents:read`                  | Transcript and tool calls                                                                                   | `afterSeq?` → `{ messages: [{ runId, seq, role, content, createdAt }], toolCalls[] }`                                                                                                |
-| GET    | `/api/runs/:id/stream`     | cap `agents:read`                  | Server-sent events: `run`, `message`, `end`; `: ping` every 15 s; resume with `Last-Event-ID` or `afterSeq` | `text/event-stream`                                                                                                                                                                  |
-| POST   | `/api/runs/:id/messages`   | cap `agents:run`; starter or admin | Adds a user message to a waiting run                                                                        | `{ text }` → `202 RunRecord`; `409 RUN_NOT_WAITING`                                                                                                                                  |
-| POST   | `/api/runs/:id/cancel`     | cap `agents:run`; starter or admin | Requests cancellation                                                                                       | the updated run                                                                                                                                                                      |
+| Method | Path                       | Who                                | What it does                                                                                                | Request / response                                                                                                                                                                                      |
+| ------ | -------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/ai/status`           | any principal                      | Prerequisite checks                                                                                         | `{ available, definitionsAvailable, checks: [{ name: 'enabled' \| 'database' \| 'schema' \| 'models' \| 'runner' \| 'key', ok, detail, optional? }] }`; an `optional` check does not decide `available` |
+| GET    | `/api/ai/models`           | cap `agents:read`                  | The model catalog                                                                                           | `{ defaultModel, models: [{ key, label, family, contextWindow, tools }] }`                                                                                                                              |
+| GET    | `/api/agents`              | cap `agents:read`                  | Lists agents                                                                                                | `includeArchived?`, `limit?`, `offset?` → `{ items: AgentRecord[], total }`                                                                                                                             |
+| POST   | `/api/agents`              | cap `agents:write`                 | Creates a draft agent                                                                                       | `{ slug, name, description?, ownerTeamId?, definition }` → `201` + `ETag`; `400 VALIDATION_ERROR` + `issues[]`; `409 SLUG_TAKEN`                                                                        |
+| GET    | `/api/agents/:id`          | cap `agents:read`                  | One agent                                                                                                   | `AgentRecord` + `ETag`                                                                                                                                                                                  |
+| PUT    | `/api/agents/:id`          | cap `agents:write`                 | Updates the draft                                                                                           | `If-Match`; any of `name`, `description`, `ownerTeamId`, `enabled`, `definition`; `409 VERSION_CONFLICT` + `serverRevision` / `BUILTIN_PROTECTED`                                                       |
+| POST   | `/api/agents/:id/publish`  | cap `agents:write`                 | Freezes the draft as the next version                                                                       | `If-Match`; `{ note? }` → `{ agent, version }`                                                                                                                                                          |
+| DELETE | `/api/agents/:id`          | cap `agents:write`                 | Archives the agent and turns its triggers off                                                               | `If-Match` → `204`                                                                                                                                                                                      |
+| GET    | `/api/agents/:id/versions` | cap `agents:read`                  | Published versions                                                                                          | `{ items: [{ agentId, version, definition, note, createdBy, createdAt }] }`                                                                                                                             |
+| POST   | `/api/agents/:id/runs`     | cap `agents:run`                   | Creates and queues a run                                                                                    | `{ input: string \| object, mode?: 'task' \| 'chat', draft? }` → `201 RunRecord` + `Location`; `409 AGENT_DISABLED` / `NOT_PUBLISHED` / `MODEL_UNAVAILABLE`; `503 QUEUE_UNAVAILABLE`                    |
+| GET    | `/api/runs`                | cap `agents:read`                  | Lists runs                                                                                                  | `agentId?`, `status?`, `limit?`, `offset?` → `{ items: RunRecord[], total }`                                                                                                                            |
+| GET    | `/api/runs/:id`            | cap `agents:read`                  | One run                                                                                                     | `RunRecord`; content is hidden (`contentHidden: true`) from everyone but the starter, the agent's author and holders of `runs:read_transcript`                                                          |
+| GET    | `/api/runs/:id/messages`   | cap `agents:read`                  | Transcript and tool calls                                                                                   | `afterSeq?` → `{ messages: [{ runId, seq, role, content, createdAt }], toolCalls[] }`                                                                                                                   |
+| GET    | `/api/runs/:id/stream`     | cap `agents:read`                  | Server-sent events: `run`, `message`, `end`; `: ping` every 15 s; resume with `Last-Event-ID` or `afterSeq` | `text/event-stream`                                                                                                                                                                                     |
+| POST   | `/api/runs/:id/messages`   | cap `agents:run`; starter or admin | Adds a user message to a waiting run                                                                        | `{ text }` → `202 RunRecord`; `409 RUN_NOT_WAITING`                                                                                                                                                     |
+| POST   | `/api/runs/:id/cancel`     | cap `agents:run`; starter or admin | Requests cancellation                                                                                       | the updated run                                                                                                                                                                                         |
 
-A run record is `{ id, agentId, agentVersion, definition, parentRunId, rootRunId, depth, triggerKind, triggeredBy, mode, writePolicy, status, input, output, error, inputTokens, outputTokens, steps, cancelRequested, warnings[], createdAt, startedAt, finishedAt, updatedAt }` with status `queued | running | waiting_approval | waiting_input | succeeded | failed | cancelled`.
+A run record is `{ id, agentId, agentVersion, definition, parentRunId, rootRunId, depth, triggerKind, triggeredBy, triggerId, sourceRunId, chainDepth, mode, writePolicy, status, input, output, error, inputTokens, outputTokens, steps, cancelRequested, warnings[], createdAt, startedAt, finishedAt, updatedAt }` with status `queued | running | waiting_approval | waiting_input | succeeded | failed | cancelled`. `triggerKind` says what started it: `manual`, `api` (a token), `schedule`, `webhook` or `run_completed`. A run a trigger started has `triggeredBy: "trigger:<id>"`; one that followed another run also has that run in `sourceRunId`.
+
+### Triggers
+
+A trigger starts an agent's published version as a task run without a person. Triggers are stored and edited with the database alone; firing one also needs what running an agent needs.
+
+| Method | Path                              | Who                | What it does                | Request / response                                                                                                                                                                                                 |
+| ------ | --------------------------------- | ------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/triggers`                   | cap `agents:write` | Lists one agent's triggers  | `targetId` (required) → `{ items: [{ ...Trigger, lastFiring }] }`                                                                                                                                                  |
+| GET    | `/api/triggers/:id`               | cap `agents:write` | One trigger                 | `Trigger` + `ETag`                                                                                                                                                                                                 |
+| POST   | `/api/triggers`                   | cap `agents:write` | Creates a trigger           | `{ targetId, kind, config, inputTemplate?, writePolicy?, enabled? }` → `201 Trigger` + `ETag`, plus `secret` for a webhook; `400 VALIDATION_ERROR` + `issues[]`; `404 NOT_FOUND` (agent)                           |
+| PUT    | `/api/triggers/:id`               | cap `agents:write` | Changes the fields named    | `If-Match`; any of `config`, `inputTemplate`, `writePolicy`, `enabled` (not `kind`); `409 VERSION_CONFLICT` + `serverRevision`; `404 NOT_FOUND` for the trigger, or for an archived agent unless the result is off |
+| DELETE | `/api/triggers/:id`               | cap `agents:write` | Deletes it and its firings  | `If-Match` → `204`                                                                                                                                                                                                 |
+| POST   | `/api/triggers/:id/rotate-secret` | cap `agents:write` | Replaces a webhook's secret | `If-Match` → `Trigger` + `secret`; `409 NOT_A_WEBHOOK`. The old secret stops working at once                                                                                                                       |
+| POST   | `/api/triggers/:id/webhook`       | public, signed     | Fires a webhook trigger     | [Trigger webhook](#trigger-webhook)                                                                                                                                                                                |
+
+A `Trigger` is `{ id, targetKind: 'agent', targetId, kind, config, inputTemplate, writePolicy, enabled, hasSecret, revision, createdBy, updatedBy, createdAt, updatedAt, webhookPath }`. `webhookPath` is `null` for other kinds. `lastFiring` is `null` or `{ triggerId, dedupeKey, runId, outcome: 'started' | 'rate_limited' | 'loop_blocked' | 'skipped', detail, firedAt }`. A webhook's `secret` appears only in the answer that creates or replaces it. Creating or replacing one answers `503 AI_UNAVAILABLE` (the `key` check) without `SHIPIT_AGENT_PLATFORM_KEY`.
+
+| `kind`          | `config`                                                                                                                               | Default `writePolicy` | Template reads                               | Default template   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------- | ------------------ |
+| `schedule`      | `{ cron, timezone? }`: five-field cron; IANA zone, default `UTC`                                                                       | `as_granted`          | `schedule.firedAt`                           | `{{ schedule }}`   |
+| `webhook`       | `{}`                                                                                                                                   | `always_ask`          | `body`, `deliveryId`                         | `{{ body }}`       |
+| `run_completed` | `{ sourceId, sourceKind?: 'agent', on?: 'succeeded' \| 'failed' \| 'any' }`: `sourceId` is another agent, `on` defaults to `succeeded` | `as_granted`          | `run.{ id, agentId, status, output, error }` | `{{ run.output }}` |
+
+- **Validation.** A cron that can never fire is refused. `inputTemplate` is at most 20,000 characters; leave it out or send `null` for the default, a blank one is refused. A trigger cannot follow its own agent.
+- **Templates.** `{{ path }}` reads keys and array indexes; there are no expressions. A template that is one placeholder yields the value itself. The run gets the input as data, not instructions, unless your template has no placeholder. An input over the run route's limits (20,000 characters of text, 64,000 as JSON) or a blank one skips the firing.
+- **Chaining.** Only task runs of a published version are followed, never cancelled ones; `any` means succeeded or failed. A run that finished while the runner was down is picked up if it finished within the last day and not before the trigger last changed.
+- **Guards.** One trigger starts at most `ai.triggers.maxRunsPerHour` (60) runs an hour. A chain has at most `ai.triggers.maxChainDepth` (10) follow-on runs, and an agent already in the chain is not started again. A run that follows an `always_ask` run is `always_ask`. A dedupe key that started a run is not used again.
+
+### Trigger webhook
+
+`POST /api/triggers/:id/webhook` takes no session or token. The signature is the authentication.
+
+| Header               | Value                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `X-ShipIt-Signature` | `sha256=<hex>`: HMAC-SHA256 of the exact body bytes, keyed with the trigger's secret. Required       |
+| `X-ShipIt-Delivery`  | 1 to 200 characters, sent once. Optional. A repeat of one that started a run is answered `duplicate` |
+
+The body is JSON, at most 65,536 bytes, with any content type. Without a delivery id every request is a new firing.
+
+| Status | Body                                | When                                                                                     |
+| ------ | ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| `202`  | `{ outcome: 'started', runId }`     | A run was queued                                                                         |
+| `200`  | `{ outcome: 'duplicate' }`          | This delivery id already started a run                                                   |
+| `200`  | `{ outcome: 'disabled' }`           | The trigger is off                                                                       |
+| `400`  | `INVALID_BODY` / `INVALID_DELIVERY` | The signature matched, but the body is not JSON or the delivery header is not valid      |
+| `401`  | `INVALID_SIGNATURE`                 | The request cannot be verified                                                           |
+| `409`  | `TRIGGER_SKIPPED`                   | The firing was skipped; the message says why                                             |
+| `413`  | error                               | The body is over the limit                                                               |
+| `429`  | `RATE_LIMITED`                      | The trigger reached its runs-per-hour limit                                              |
+| `429`  | error, with `Retry-After`           | More than 120 requests a minute to one trigger, or the server's 200 a minute per address |
+| `503`  | `QUEUE_UNAVAILABLE`                 | The run could not be queued; send it again                                               |
+| `503`  | `AI_UNAVAILABLE` + `checks`         | No platform key, or agents cannot run right now                                          |
+
+A request that was not answered `202` or `200` can be sent again with the same delivery id. Sign the bytes you send: write the body to a file, sign the file, post the file.
+
+```bash
+printf '%s' '{"service":"checkout","status":"failed"}' > body.json
+SIGNATURE=$(openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" body.json | awk '{print $NF}')
+curl -i -X POST "http://localhost:3001/api/triggers/<trigger-id>/webhook" \
+  -H 'content-type: application/json' \
+  -H "X-ShipIt-Signature: sha256=$SIGNATURE" \
+  -H 'X-ShipIt-Delivery: <delivery-id>' \
+  --data-binary @body.json
+```
+
+`$WEBHOOK_SECRET` is the `secret` returned when the trigger was created or its secret replaced.
 
 ## Knowledge — `/api/knowledge`
 
@@ -264,6 +330,8 @@ A run record is `{ id, agentId, agentVersion, definition, parentRunId, rootRunId
 | POST   | `/api/webhooks/github` | public, signature-verified | Verifies `X-Hub-Signature-256` against the matching connector's App secret, de-duplicates by delivery id, queues a coalesced refetch for `push` and `workflow_run` ([ADR-030](adrs/ADR-030-github-webhook-receiver.md)) | `202 { ok: true, kind: 'repo' \| 'workflows' }`; `200` for `ping`; `202` with `ignored` for other events; `401 BAD_SIGNATURE` / `INSTALLATION_MISMATCH`; `400 MISSING_WEBHOOK_HEADERS` / `INVALID_JSON` |
 
 Body limit 2 MB; 1,000 requests/minute per IP; unknown installations get an opaque `202`.
+
+An agent trigger has its own webhook, `POST /api/triggers/:id/webhook`: see [Trigger webhook](#trigger-webhook).
 
 ## Configuration
 
