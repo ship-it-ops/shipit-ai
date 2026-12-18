@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { AgentStore } from '../agent-store.js';
 import type { AgentDefinition } from '../definition.js';
@@ -108,6 +109,51 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     const parent = await make();
     const child = await make({ parentRunId: parent.id, triggerKind: 'agent_tool' });
     expect(child).toMatchObject({ parentRunId: parent.id, rootRunId: parent.id, depth: 1 });
+  });
+
+  it('creates a run with no trigger and no chain by default', async () => {
+    const run = await make();
+    expect(run).toMatchObject({ triggerId: null, sourceRunId: null, chainDepth: 0 });
+  });
+
+  it('links a chained run to its source without making it a child', async () => {
+    const triggerId = randomUUID();
+    const a = await make();
+    const b = await make({ triggerKind: 'run_completed', triggerId, sourceRunId: a.id });
+    expect(b).toMatchObject({
+      sourceRunId: a.id,
+      chainDepth: 1,
+      parentRunId: null,
+      depth: 0,
+      triggerId,
+    });
+    expect(b.rootRunId).toBe(b.id);
+    expect(await runs.get(b.id)).toEqual(b);
+    const c = await make({ triggerKind: 'run_completed', sourceRunId: b.id });
+    expect(c.chainDepth).toBe(2);
+  });
+
+  it('refuses a source run that does not exist', async () => {
+    await expect(make({ sourceRunId: randomUUID() })).rejects.toBeInstanceOf(RunNotFoundError);
+  });
+
+  it('createIn leaves nothing behind when the transaction rolls back', async () => {
+    await expect(
+      database.db.tx(async (client) => {
+        await runs.createIn(client, {
+          agentId,
+          agentVersion: 1,
+          definition,
+          triggerKind: 'schedule',
+          triggeredBy: 'member@example.com',
+          mode: 'task',
+          input: { text: 'Who owns payments-api?' },
+          messages: [userMessage('Who owns payments-api?')],
+        });
+        throw new Error('stop');
+      }),
+    ).rejects.toThrow('stop');
+    expect((await runs.list()).total).toBe(0);
   });
 
   it('claims a queued run exactly once', async () => {
