@@ -25,7 +25,8 @@ paths:
   at `02602f6`. It was written from the approved spec
   (`docs/superpowers/specs/2026-10-01-ai-agents-and-workflows-design.md`, §Triggers and the
   Milestone 2 row) and from the code, not from a scratch build: no line of it has been run.
-- The branch `agents-triggers` and its worktree (`.claude/worktrees/agents-triggers`) exist.
+- The branch `agents-triggers` exists. On 2026-12-17 it was checked out in the main checkout:
+  the worktree the plan was written in was removed so the owner could read the plan there.
   When this was written the branch held the plan and this note only, and had not been pushed.
 - Baseline on the branch before any change: `pnpm turbo build typecheck test lint` passed
   (40 of 40 tasks) with `SHIPIT_API_URL=http://localhost:3001` and
