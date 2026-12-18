@@ -13,17 +13,14 @@ import { useAgent, useRun, useRunTranscript } from '@/lib/hooks/use-agents';
 import { useRunStream } from '@/lib/hooks/use-run-stream';
 import type { EventSourceFactory } from '@/lib/run-stream';
 import { buildTranscript, mergeMessages } from '@/lib/transcript';
+import { runDuration } from './run-duration';
 import { RunStatusBadge } from './run-status-badge';
 import { RunTranscript } from './run-transcript';
 import { startedByPerson, triggerLabel } from './trigger-label';
 
 function duration(run: Run): string {
   if (!run.startedAt) return 'not started';
-  if (!run.finishedAt) return 'still going';
-  const ms = Date.parse(run.finishedAt) - Date.parse(run.startedAt);
-  if (ms < 1000) return `${ms} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-  return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
+  return runDuration(run) ?? 'still going';
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {

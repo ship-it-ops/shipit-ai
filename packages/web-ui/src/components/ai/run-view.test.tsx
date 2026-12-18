@@ -155,7 +155,7 @@ describe('RunView', () => {
     expect(screen.getByText('v3')).toBeInTheDocument();
     expect(screen.getByText('ada@example.com')).toBeInTheDocument();
     expect(screen.getByText('1,500')).toBeInTheDocument(); // tokens
-    expect(screen.getByText('4.5 s')).toBeInTheDocument(); // started → finished
+    expect(screen.getByText('5 s')).toBeInTheDocument(); // started → finished, as Activity shows it
   });
 
   it('shows the transcript with each call’s audit detail', async () => {

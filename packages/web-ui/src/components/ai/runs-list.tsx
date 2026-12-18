@@ -8,19 +8,12 @@ import { Banner, Button, DataTable, EmptyState, Select, Spinner } from '@ship-it
 import { IconGlyph } from '@ship-it-ui/icons';
 import type { Run, RunStatus } from '@/lib/agents-api';
 import { useAgents, useRuns } from '@/lib/hooks/use-agents';
+import { runDuration } from './run-duration';
 import { RunStatusBadge, RUN_STATUS_OPTIONS } from './run-status-badge';
 import { StartedBy } from './trigger-label';
 
 const PAGE_SIZE = 50;
 const STATUS_OPTIONS = [{ value: 'all', label: 'All' }, ...RUN_STATUS_OPTIONS];
-
-function duration({ startedAt, finishedAt }: Run): string {
-  if (!startedAt || !finishedAt) return '—';
-  const seconds = Math.round((Date.parse(finishedAt) - Date.parse(startedAt)) / 1000);
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-  return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`;
-}
 
 export function RunsList() {
   const [status, setStatus] = useState<RunStatus | 'all'>('all');
@@ -37,7 +30,7 @@ export function RunsList() {
   if (!loading && (shown.status !== status || shown.offset !== offset)) {
     setShown({ status, offset });
   }
-  const filtered = STATUS_OPTIONS.find((o) => o.value === shown.status && o.value !== 'all');
+  const filtered = shown.status !== 'all';
   // Archived agents too: their runs are still listed.
   const agents = useAgents({ includeArchived: true, limit: 200 });
   const names = new Map(agents.data?.items.map((a) => [a.id, a.name]));
@@ -104,7 +97,12 @@ export function RunsList() {
               align: 'right',
               cell: (r) => (r.inputTokens + r.outputTokens).toLocaleString(),
             },
-            { key: 'duration', header: 'Duration', align: 'right', cell: duration },
+            {
+              key: 'duration',
+              header: 'Duration',
+              align: 'right',
+              cell: (run) => runDuration(run) ?? '—',
+            },
             {
               key: 'open',
               header: <span className="sr-only">Transcript</span>,
@@ -118,7 +116,7 @@ export function RunsList() {
           emptyState={
             <EmptyState
               icon={<IconGlyph name="activity" />}
-              title={filtered ? `No ${filtered.label.toLowerCase()} runs` : 'No runs yet'}
+              title={filtered ? 'No runs with this status' : 'No runs yet'}
               description={
                 filtered
                   ? 'Choose All to see every run.'

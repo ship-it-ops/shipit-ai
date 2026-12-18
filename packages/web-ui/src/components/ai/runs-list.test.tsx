@@ -173,10 +173,13 @@ describe('RunsList', () => {
     );
     renderWithQuery(<RunsList />);
     await screen.findByRole('link', { name: 'Triage' });
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'failed');
-    expect(await screen.findByText('No failed runs')).toBeInTheDocument();
-    expect(screen.getByText('Choose All to see every run.')).toBeInTheDocument();
-    expect(screen.queryByText('No runs yet')).not.toBeInTheDocument();
+    // One wording for every status, so none reads awkwardly ("No waiting for a reply runs").
+    for (const status of ['failed', 'waiting_input']) {
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Status' }), status);
+      expect(await screen.findByText('No runs with this status')).toBeInTheDocument();
+      expect(screen.getByText('Choose All to see every run.')).toBeInTheDocument();
+      expect(screen.queryByText('No runs yet')).not.toBeInTheDocument();
+    }
   });
 
   it('keeps the rows on screen while the next page loads', async () => {
