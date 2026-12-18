@@ -14,6 +14,8 @@ const FAILED_JOB_RETENTION = { age: 7 * 24 * 3600, count: 5000 };
 // caller answering an HTTP request cannot wait that long.
 const ENQUEUE_TIMEOUT_MS = 3_000;
 const CLOSE_TIMEOUT_MS = 2_000;
+// Set-up is a connect and two round trips. With Redis down it never finishes.
+const SETUP_BEFORE_CLOSE_MS = 1_000;
 
 export interface RunQueueOptions {
   redisUrl: string;
@@ -30,6 +32,25 @@ function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
     timer = setTimeout(() => reject(new Error(message)), ms);
   });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Waits, for a bounded time, until a BullMQ queue or worker has set its Redis
+ * connections up. Call it before `close()`.
+ *
+ * BullMQ (5.79.1) sets a connection up by asking Redis for its version. Closed
+ * after connecting but before that answer, it reports the failed question to
+ * listeners that `close()` has just removed, which leaves an unhandled
+ * "Connection is closed." rejection (investigation
+ * bullmq-close-during-connection-setup-unhandled-rejection). The wait is
+ * bounded because shutdown must not wait for Redis.
+ */
+export async function setUpBeforeClose(target: {
+  waitUntilReady(): Promise<unknown>;
+}): Promise<void> {
+  await within(target.waitUntilReady(), SETUP_BEFORE_CLOSE_MS, 'not set up in time').catch(
+    () => {},
+  );
 }
 
 export class RunQueue {
@@ -68,6 +89,7 @@ export class RunQueue {
   }
 
   async close(): Promise<void> {
+    await setUpBeforeClose(this.queue);
     // A graceful close waits for Redis too; shutdown must not.
     await within(this.queue.close(), CLOSE_TIMEOUT_MS, 'close timed out').catch(() =>
       this.queue.disconnect(),

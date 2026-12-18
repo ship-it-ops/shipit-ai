@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { createDb, createPool, type Db } from './db.js';
 import { runMigrations } from './migrate.js';
 
+// A stand-in Redis for tests of closing a queue or worker early.
+export { startRedisWithSlowSetup, type SlowSetupRedis } from './slow-setup-redis.js';
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 /** Set in CI and when Postgres is running locally. Unset: the suites skip. */

@@ -77,6 +77,7 @@
 
 - [apiserver-crashloop-unhandled-bullmq-error-on-oom-redis](investigations/apiserver-crashloop-unhandled-bullmq-error-on-oom-redis.md) — api-server crashlooped at boot on a full Redis — unhandled BullMQ/ioredis 'error' event _(fixed)_
 - [backend-images-runtime-module-not-found](investigations/backend-images-runtime-module-not-found.md) — Backend images crashed at runtime: root node_modules copy defeats pnpm resolution _(completed)_
+- [bullmq-close-during-connection-setup-unhandled-rejection](investigations/bullmq-close-during-connection-setup-unhandled-rejection.md) — A red Integration job with all agent-runner tests passing and one unhandled "Connection is closed." is BullMQ 5.79.1 closed while a connection was still being set up. RunQueue and RunWorker now wait for set-up first (se…
 - [connector-name-double-type-prefix](investigations/connector-name-double-type-prefix.md) — Connector source pill rendered "GitHub · GitHub · ship-it-ops" (double type prefix) _(fixed)_
 - [deploy-e30da0f-boot-crash-gsm-read-of-eso-delivered-secrets](investigations/deploy-e30da0f-boot-crash-gsm-read-of-eso-delivered-secrets.md) — `sha-e30da0f` deploy rolled back twice: api-server boot read ESO-delivered secrets from GSM without a grant _(fixed)_
 - [first-login-redirect-uri-and-missing-callback-urls](investigations/first-login-redirect-uri-and-missing-callback-urls.md) — First login fails: relative doubled redirect_uri + App born without callback_urls _(completed)_

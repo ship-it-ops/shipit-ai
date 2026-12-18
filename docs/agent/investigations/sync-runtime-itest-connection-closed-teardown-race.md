@@ -2,7 +2,7 @@
 type: investigation
 status: active
 created: 2026-09-15
-updated: 2026-09-25
+updated: 2026-12-14
 author: claude-fable-5-1-session-01Au4gDpcAj93LDvrEzXqLsE
 tags: [ci, integration-tests, bullmq, ioredis, flaky, api-server]
 importance: standard
@@ -96,6 +96,10 @@ is doing real work against a cold CI Redis, and 5s is vitest's default, not a co
 
 ## Related
 
+- [bullmq-close-during-connection-setup-unhandled-rejection](bullmq-close-during-connection-setup-unhandled-rejection.md)
+  — the same error text from the **agent-runner** suite (`runner-process.integration.test.ts`)
+  is a different, confirmed cause: BullMQ closed while a connection was still being set up.
+  This note's first symptom may have been that cause too (not checked).
 - [integration-tests-sharing-a-db-must-run-serially](../scars/integration-tests-sharing-a-db-must-run-serially.md)
   — the other "green alone, red in CI" integration-test trap
 - [apiserver-crashloop-unhandled-bullmq-error-on-oom-redis](apiserver-crashloop-unhandled-bullmq-error-on-oom-redis.md)
