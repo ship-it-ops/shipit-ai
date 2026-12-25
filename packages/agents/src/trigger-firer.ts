@@ -309,6 +309,18 @@ export class TriggerFirer {
     prepared: Prepared,
   ): Promise<Dropped | (Ready & { sourceAsks: boolean })> {
     if (!prepared.ok) return { outcome: 'skipped', detail: prepared.detail };
+    // The agent was read before this firing's turn. Read it again, and hold a
+    // share lock until the transaction ends: an agent archived or turned off in
+    // the meantime starts no run, and cannot be archived while its run is inserted.
+    const agentRows = await client.query<{ enabled: boolean; archived_at: Date | null }>(
+      'SELECT enabled, archived_at FROM agents WHERE id = $1 FOR SHARE',
+      [prepared.agentId],
+    );
+    const agent = agentRows.rows[0];
+    if (!agent || agent.archived_at) {
+      return { outcome: 'skipped', detail: 'The agent no longer exists.' };
+    }
+    if (!agent.enabled) return { outcome: 'skipped', detail: 'The agent is turned off.' };
     let sourceAsks = false;
     if (sourceRunId !== null) {
       const source = await readSource(client, sourceRunId, prepared.agentId);

@@ -336,6 +336,25 @@ describe.skipIf(!DATABASE_TEST_URL)('TriggerFirer — Postgres integration', () 
     expect((await runs.get(runId(result)))!.writePolicy).toBe('always_ask');
   });
 
+  it.each([
+    [
+      'archived',
+      'UPDATE agents SET archived_at = now(), enabled = false WHERE id = $1',
+      'The agent no longer exists.',
+    ],
+    ['turned off', 'UPDATE agents SET enabled = false WHERE id = $1', 'The agent is turned off.'],
+  ])('starts no run for an agent %s while the firing waited', async (_case, change, detail) => {
+    const result = await behindLock(
+      triggerId,
+      1,
+      () => firer.fire(req('k1')),
+      (sql) => sql.query(change, [agentId]),
+    );
+    expect(result).toEqual({ outcome: 'skipped', detail });
+    expect((await runs.list()).total).toBe(0);
+    expect(await firingFor(triggerId, 'k1')).toMatchObject({ outcome: 'skipped', detail });
+  });
+
   it('records nothing for a disabled trigger', async () => {
     const off = await makeTrigger({ ...scheduleDraft, enabled: false });
     expect(await firer.fire(req('k1', off))).toEqual({ outcome: 'disabled' });
