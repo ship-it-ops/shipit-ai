@@ -24,7 +24,14 @@ import {
 
 // graph:query lets a token run raw Cypher (graph_query, POST /api/query). The
 // server grants it only to an administrator's token.
-const AVAILABLE_SCOPES = ['mcp:invoke', 'graph:read', 'catalog:read', 'graph:query'] as const;
+const AVAILABLE_SCOPES = [
+  'mcp:invoke',
+  'graph:read',
+  'catalog:read',
+  'graph:query',
+  'agents:read',
+  'agents:run',
+] as const;
 type AvailableScope = (typeof AVAILABLE_SCOPES)[number];
 
 // Stage D2 of the auth-and-rbac milestone. Wires the existing Settings →

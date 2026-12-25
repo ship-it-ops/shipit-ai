@@ -3,15 +3,22 @@ import {
   AgentApiError,
   archiveAgent,
   cancelRun,
+  deleteTrigger,
   fetchAiStatus,
   getAgent,
   getRunMessages,
+  listAgents,
   listRuns,
   publishAgent,
+  rotateTriggerSecret,
   sendRunMessage,
   startRun,
   updateAgent,
+  updateTrigger,
+  webhookUrl,
+  type Trigger,
 } from './agents-api';
+import { clientConfig } from './client-config';
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -153,6 +160,15 @@ describe('agents API client', () => {
     expect(run.id).toBe('r1');
   });
 
+  it('asks for a page of agents of the size given', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
+    await listAgents({ limit: 200 });
+    expect(lastCall().url).toMatch(/\/api\/agents\?limit=200$/);
+    vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
+    await listAgents();
+    expect(lastCall().url).toMatch(/\/api\/agents$/);
+  });
+
   it('lists runs with only the filters given', async () => {
     vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
     await listRuns({ agentId: 'a1', limit: 20 });
@@ -177,5 +193,47 @@ describe('agents API client', () => {
     await cancelRun('r1');
     expect(lastCall().url).toMatch(/\/api\/runs\/r1\/cancel$/);
     expect(lastCall().init.method).toBe('POST');
+  });
+
+  it('sends If-Match with a trigger update, delete and secret replacement', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ id: 't1', revision: 3 }));
+    await updateTrigger('t1', 2, { enabled: false });
+    expect(lastCall().url).toMatch(/\/api\/triggers\/t1$/);
+    expect(lastCall().init.method).toBe('PUT');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"2"');
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ enabled: false });
+
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteTrigger('t1', 3);
+    expect(lastCall().init.method).toBe('DELETE');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"3"');
+
+    vi.mocked(fetch).mockResolvedValue(json({ id: 't1', revision: 4, secret: 's' }));
+    await rotateTriggerSecret('t1', 3);
+    expect(lastCall().url).toMatch(/\/api\/triggers\/t1\/rotate-secret$/);
+    expect(lastCall().init.method).toBe('POST');
+    expect(new Headers(lastCall().init.headers).get('If-Match')).toBe('"3"');
+  });
+
+  it('builds the webhook URL from the API base', () => {
+    const trigger = { webhookPath: '/api/triggers/t1/webhook' } as Trigger;
+    expect(webhookUrl(trigger)).toBe(`${clientConfig.api.url}/api/triggers/t1/webhook`);
+    expect(webhookUrl({ webhookPath: null } as Trigger)).toBeNull();
+  });
+
+  it('builds an absolute webhook URL when the API base is relative', async () => {
+    // What a production image is built with: `/api` normalises to an empty base.
+    vi.stubEnv('NEXT_PUBLIC_SHIPIT_API_URL', '/api');
+    vi.resetModules();
+    try {
+      const fresh = await import('./agents-api');
+      const { clientConfig: built } = await import('./client-config');
+      expect(built.api.url).toBe('');
+      const trigger = { webhookPath: '/api/triggers/t1/webhook' } as Trigger;
+      expect(fresh.webhookUrl(trigger)).toBe(`${window.location.origin}/api/triggers/t1/webhook`);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });

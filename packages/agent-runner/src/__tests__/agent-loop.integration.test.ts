@@ -108,6 +108,57 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
     expect(events.at(-1)).toEqual({ runId: run.id, status: 'succeeded' });
   });
 
+  it('reports a finished run to onRunFinished', async () => {
+    const script = [
+      answer('done'),
+      () => {
+        throw new ModelCallError('MODEL_ERROR', 'boom');
+      },
+    ];
+    for (const [i, status] of (['succeeded', 'failed'] as const).entries()) {
+      const run = await createRun();
+      const finished: RunRecord[] = [];
+      let publishedByThen: RunEvent | undefined;
+      const { instance, events } = loop(new ScriptedModel([script[i]!]), [], {
+        onRunFinished: (done) => {
+          finished.push(done);
+          publishedByThen = events.at(-1);
+        },
+      });
+      await instance.process(run.id);
+
+      expect(finished).toEqual([await reload(run.id)]);
+      expect(finished[0]!.status).toBe(status);
+      expect(publishedByThen).toEqual({ runId: run.id, status });
+    }
+  });
+
+  it('does not report a chat turn that parks', async () => {
+    const run = await createRun({ mode: 'chat' });
+    const finished: RunRecord[] = [];
+    const { instance } = loop(new ScriptedModel([answer('ok')]), [], {
+      onRunFinished: (done) => finished.push(done),
+    });
+
+    expect(await instance.process(run.id)).toBe('waiting');
+    expect(finished).toEqual([]);
+  });
+
+  it('carries on when onRunFinished throws, and says so', async () => {
+    const run = await createRun();
+    const logged: string[] = [];
+    const { instance } = loop(new ScriptedModel([answer('ok')]), [], {
+      log: (message) => logged.push(message),
+      onRunFinished: () => {
+        throw new Error('the sweep is broken');
+      },
+    });
+
+    expect(await instance.process(run.id)).toBe('finished');
+    expect((await reload(run.id)).status).toBe('succeeded');
+    expect(logged).toEqual([`run ${run.id}: onRunFinished failed: the sweep is broken`]);
+  });
+
   it('runs an allowed tool, hands the result back, then answers', async () => {
     const run = await createRun();
     const owners = fakeTool('graph.find_owners', 'read');

@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   fetchAiStatus,
   fetchModels,
@@ -11,6 +11,7 @@ import {
   listAgents,
   listAgentVersions,
   listRuns,
+  listTriggers,
   type RunStatus,
 } from '@/lib/agents-api';
 
@@ -39,9 +40,9 @@ export function useTools(enabled = true) {
   });
 }
 
-export function useAgents(opts: { includeArchived?: boolean } = {}) {
+export function useAgents(opts: { includeArchived?: boolean; limit?: number } = {}) {
   return useQuery({
-    queryKey: ['agents', 'list', opts.includeArchived ?? false],
+    queryKey: ['agents', 'list', opts.includeArchived ?? false, opts.limit ?? null],
     queryFn: () => listAgents(opts),
   });
 }
@@ -66,10 +67,26 @@ export function useAgentVersions(id: string | null) {
   });
 }
 
-export function useRuns(filters: { agentId?: string; status?: RunStatus; limit?: number }) {
+export function useTriggers(agentId: string | null) {
+  return useQuery({
+    queryKey: ['triggers', 'list', agentId],
+    queryFn: () => listTriggers(agentId!),
+    enabled: agentId !== null,
+    select: (data) => data.items,
+  });
+}
+
+export function useRuns(filters: {
+  agentId?: string;
+  status?: RunStatus;
+  limit?: number;
+  offset?: number;
+}) {
   return useQuery({
     queryKey: ['runs', 'list', filters],
     queryFn: () => listRuns(filters),
+    // Paging and filtering keep the rows on screen until the next ones arrive.
+    placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   });
 }

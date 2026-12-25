@@ -40,6 +40,23 @@ function parse(ai?: unknown) {
 }
 
 describe('ai config section', () => {
+  it('defaults ai.triggers to 60 runs an hour and a chain of 10', () => {
+    for (const ai of [undefined, {}, { triggers: {} }]) {
+      const result = parse(ai);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.ai.triggers).toEqual({ maxRunsPerHour: 60, maxChainDepth: 10 });
+    }
+  });
+
+  it('rejects a zero or fractional trigger limit', () => {
+    for (const key of ['maxRunsPerHour', 'maxChainDepth']) {
+      for (const value of [0, 1.5]) {
+        expect(parse({ triggers: { [key]: value } }).success, `${key}=${value}`).toBe(false);
+      }
+    }
+  });
+
   it('defaults to enabled, with no database, no models and the standard ceilings', () => {
     const result = parse();
     expect(result.success).toBe(true);
@@ -59,6 +76,7 @@ describe('ai config section', () => {
         toolResultChars: 50_000,
         chatIdleMinutes: 60,
       },
+      triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
     });
   });
 

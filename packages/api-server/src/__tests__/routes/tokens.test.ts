@@ -264,6 +264,46 @@ describe('/api/tokens', () => {
   });
 });
 
+describe('/api/tokens as a member', () => {
+  let server: FastifyInstance;
+
+  beforeAll(async () => {
+    process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
+    server = await createServer({
+      config: buildAuthConfig(),
+      redis: new RedisMock() as unknown as Redis,
+      resolved: makeTestResolved(),
+      oidcProvider: {
+        ...mockOidcProvider,
+        exchange: async () => ({
+          sub: 'member-sub',
+          email: 'member@example.com',
+          displayName: 'Member',
+        }),
+      } as unknown as OidcProvider,
+      tokenService: buildMockTokenService(),
+    });
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    await server.close();
+    delete process.env.SHIPIT_SESSION_SECRET;
+  });
+
+  it('lets a member mint a token that can start agents and read runs', async () => {
+    const cookie = await login(server);
+    const response = await server.inject({
+      method: 'POST',
+      url: '/api/tokens',
+      payload: { name: 'agent caller', scopes: ['agents:run', 'agents:read'] },
+      headers: { 'content-type': 'application/json', cookie },
+    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json().scopes).toEqual(['agents:run', 'agents:read']);
+  });
+});
+
 describe('require-auth Bearer token validation', () => {
   let server: FastifyInstance;
   let redis: Redis;

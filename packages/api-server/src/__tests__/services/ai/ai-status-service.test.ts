@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { EXPECTED_SCHEMA_VERSION, type Db } from '@shipit-ai/agents';
 import {
   AiStatusService,
+  blockingChecks,
   RUNNER_HEARTBEAT_KEY,
   type AiStatus,
+  type AiStatusServiceOptions,
 } from '../../../services/ai/ai-status-service.js';
 import { makeTestConfig } from '../../test-config.js';
 
@@ -23,6 +25,16 @@ const migrated = dbAnswering(() => ({ rows: [{ version: EXPECTED_SCHEMA_VERSION 
 const aliveRedis = { get: async (key: string) => (key === RUNNER_HEARTBEAT_KEY ? '1' : null) };
 const silentRedis = { get: async () => null };
 
+const service = (overrides: Partial<AiStatusServiceOptions> = {}) =>
+  new AiStatusService({
+    config: ai(),
+    db: migrated,
+    redis: aliveRedis,
+    cacheMs: 0,
+    platformKey: true,
+    ...overrides,
+  });
+
 const check = (status: AiStatus, name: string) => status.checks.find((c) => c.name === name)!;
 
 describe('AiStatusService', () => {
@@ -32,6 +44,7 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     });
     const status = await service.status();
     expect(status.available).toBe(true);
@@ -42,7 +55,33 @@ describe('AiStatusService', () => {
       'schema',
       'models',
       'runner',
+      'key',
     ]);
+    expect(check(status, 'key')).toEqual({
+      name: 'key',
+      ok: true,
+      detail: 'The platform key is set.',
+      optional: true,
+    });
+  });
+
+  it('reports a missing platform key without making agents unavailable', async () => {
+    const status = await service({ platformKey: false }).status();
+    expect(status.available).toBe(true);
+    expect(status.definitionsAvailable).toBe(true);
+    expect(status.checks.at(-1)).toMatchObject({
+      name: 'key',
+      ok: false,
+      optional: true,
+      detail:
+        'SHIPIT_AGENT_PLATFORM_KEY is not set, or is not 32 bytes of base64. Webhook triggers need it.',
+    });
+    expect(blockingChecks(status)).toEqual([]);
+  });
+
+  it('counts only the failing required checks as blocking', async () => {
+    const status = await service({ redis: silentRedis, platformKey: false }).status();
+    expect(blockingChecks(status).map((c) => c.name)).toEqual(['runner']);
   });
 
   it('allows definitions but not runs when only the runner is missing', async () => {
@@ -51,6 +90,7 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: silentRedis,
       cacheMs: 0,
+      platformKey: true,
     });
     const status = await service.status();
     expect(status.definitionsAvailable).toBe(true);
@@ -65,6 +105,7 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(status.definitionsAvailable).toBe(false);
     expect(check(status, 'enabled').ok).toBe(false);
@@ -76,6 +117,7 @@ describe('AiStatusService', () => {
       db: null,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'database')).toMatchObject({ ok: false });
     expect(check(status, 'schema').ok).toBe(false);
@@ -93,6 +135,7 @@ describe('AiStatusService', () => {
       db: neverMigrated,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'database').ok).toBe(true);
     expect(check(status, 'schema').ok).toBe(false);
@@ -106,6 +149,7 @@ describe('AiStatusService', () => {
       db: empty,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'database').ok).toBe(true);
     expect(check(status, 'schema').ok).toBe(false);
@@ -118,6 +162,7 @@ describe('AiStatusService', () => {
       db: behind,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'schema')).toMatchObject({ ok: false });
     expect(check(status, 'schema').detail).toContain('0000');
@@ -130,6 +175,7 @@ describe('AiStatusService', () => {
       db: ahead,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'schema').ok).toBe(true);
   });
@@ -144,6 +190,7 @@ describe('AiStatusService', () => {
       db: unreachable,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
       log: (m) => logged.push(m),
     }).status();
     expect(check(status, 'database').ok).toBe(false);
@@ -159,12 +206,14 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     const b = await new AiStatusService({
       config: noModels,
       db: migrated,
       redis: aliveRedis,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(a, 'models').ok).toBe(false);
     expect(check(b, 'models').ok).toBe(false);
@@ -182,6 +231,7 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: broken,
       cacheMs: 0,
+      platformKey: true,
     }).status();
     expect(check(status, 'runner').ok).toBe(false);
     expect(status.definitionsAvailable).toBe(true);
@@ -195,6 +245,7 @@ describe('AiStatusService', () => {
       db: migrated,
       redis: { get: () => new Promise<string | null>(() => {}) },
       cacheMs: 0,
+      platformKey: true,
       runnerCheckTimeoutMs: 20,
     });
     const started = Date.now();
@@ -220,6 +271,7 @@ describe('AiStatusService', () => {
       db: counting,
       redis: aliveRedis,
       cacheMs: 5_000,
+      platformKey: true,
       now: () => clock,
     });
     await service.status();

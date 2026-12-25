@@ -7,6 +7,7 @@ import { IconGlyph } from '@ship-it-ui/icons';
 import type { AgentVersion, Run } from '@/lib/agents-api';
 import { useAgentVersions, useRuns } from '@/lib/hooks/use-agents';
 import { RunStatusBadge } from './run-status-badge';
+import { StartedBy } from './trigger-label';
 
 const when = (iso: string) => new Date(iso).toLocaleString();
 
@@ -90,7 +91,7 @@ export function AgentRuns({ agentId }: { agentId: string }) {
               <span className="font-mono">v{r.agentVersion}</span>
             ),
         },
-        { key: 'by', header: 'Started by', cell: (r) => r.triggeredBy },
+        { key: 'by', header: 'Started by', cell: (r) => <StartedBy run={r} /> },
         {
           key: 'tokens',
           header: 'Tokens',
@@ -111,7 +112,7 @@ export function AgentRuns({ agentId }: { agentId: string }) {
         <EmptyState
           icon={<IconGlyph name="activity" />}
           title="No runs yet"
-          description="Runs from the test panel, Ask and the API show here."
+          description="Runs from the test panel, Ask, the API and this agent's triggers show here."
         />
       }
     />

@@ -16,8 +16,10 @@ import {
 //      frontend.devUser. Existing local-dev flow keeps working without
 //      any IdP configured.
 //   2. Path matches the public allow-list (/api/health, /api/auth/*,
-//      /api/mcp/info) → attach an anonymous principal so the route can
-//      run without 401-ing pre-login probes.
+//      /api/mcp/info; PUBLIC_PATH_PREFIXES), or method and path match a
+//      public pattern (POST /api/triggers/<uuid>/webhook;
+//      PUBLIC_PATH_PATTERNS) → attach an anonymous principal so the route
+//      can run without 401-ing pre-login probes.
 //   3. Authorization: Bearer <token> → MCP token path. Stage B5 fills in
 //      the validation; today it returns 401 with a clear "not yet
 //      implemented" code so callers know it's a wiring gap, not an auth
@@ -61,6 +63,19 @@ const PUBLIC_PATH_PREFIXES: ReadonlyArray<string> = [
   // GitHub webhook receiver: HMAC is the entire auth boundary (see
   // routes/webhooks.ts). Exact match, no trailing slash — only POST /github.
   '/api/webhooks/github',
+];
+
+// Public routes that cannot be written as a prefix, each for one method only,
+// so a later route on the same path is not public by accident. Not public in
+// setup mode.
+// A trigger's inbound webhook: its HMAC signature is the entire auth boundary
+// (see routes/trigger-webhook.ts). Only a UUID and nothing after /webhook.
+const PUBLIC_PATH_PATTERNS: ReadonlyArray<{ method: string; pattern: RegExp }> = [
+  {
+    method: 'POST',
+    pattern:
+      /^\/api\/triggers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/webhook$/i,
+  },
 ];
 
 const ANONYMOUS_PRINCIPAL: AuthPrincipal = {
@@ -131,17 +146,22 @@ function contextFromPrincipal(
   };
 }
 
+// Fastify's request.url includes the query string; strip it before
+// matching so /api/mcp/info?foo=bar still hits the allow-list.
+const pathOf = (url: string): string => url.split('?')[0] ?? url;
+
 function matchesAllowList(url: string, allowList: ReadonlyArray<string>): boolean {
-  // Fastify's request.url includes the query string; strip it before
-  // matching so /api/mcp/info?foo=bar still hits the allow-list.
-  const path = url.split('?')[0] ?? url;
+  const path = pathOf(url);
   return allowList.some((prefix) =>
     prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix,
   );
 }
 
-function isPublicPath(url: string): boolean {
-  return matchesAllowList(url, PUBLIC_PATH_PREFIXES);
+function isPublicPath(method: string, url: string): boolean {
+  return (
+    matchesAllowList(url, PUBLIC_PATH_PREFIXES) ||
+    PUBLIC_PATH_PATTERNS.some((entry) => entry.method === method && entry.pattern.test(pathOf(url)))
+  );
 }
 
 async function resolveContext(
@@ -176,7 +196,7 @@ async function resolveContext(
     return contextFromPrincipal(buildDevFallbackPrincipal(config), 'default', requestId);
   }
 
-  if (isPublicPath(request.url)) {
+  if (isPublicPath(request.method, request.url)) {
     return contextFromPrincipal(ANONYMOUS_PRINCIPAL, 'default', requestId);
   }
 

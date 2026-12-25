@@ -76,6 +76,18 @@ describe('AgentRuns', () => {
     expect(vi.mocked(listRuns)).toHaveBeenCalledWith({ agentId: 'a1', limit: 50 });
   });
 
+  it('says what started each run, naming only a person', async () => {
+    vi.mocked(listRuns).mockResolvedValue({
+      items: [RUN, { ...RUN, id: 'r2', triggerKind: 'schedule', triggeredBy: 'trigger:t1' }],
+      total: 2,
+    });
+    renderWithQuery(<AgentRuns agentId="a1" />);
+    expect(await screen.findByText('Schedule')).toBeInTheDocument();
+    expect(screen.getByText('Run by hand')).toBeInTheDocument();
+    expect(screen.getByText('a@example.com')).toBeInTheDocument();
+    expect(screen.queryByText(/trigger:/)).not.toBeInTheDocument();
+  });
+
   it('says when the agent has not run', async () => {
     vi.mocked(listRuns).mockResolvedValue({ items: [], total: 0 });
     renderWithQuery(<AgentRuns agentId="a1" />);

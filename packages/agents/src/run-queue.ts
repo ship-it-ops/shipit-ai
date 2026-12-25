@@ -7,8 +7,9 @@ import { Queue, type ConnectionOptions } from 'bullmq';
 import { AGENT_RUNS_QUEUE, type RunJob } from './queues.js';
 
 // Bounded like the other queues: completed jobs for a day, failed for a week.
-const COMPLETED_JOB_RETENTION = { age: 24 * 3600, count: 1000 };
-const FAILED_JOB_RETENTION = { age: 7 * 24 * 3600, count: 5000 };
+// The runner's schedules queue keeps its jobs the same way.
+export const COMPLETED_JOB_RETENTION = { age: 24 * 3600, count: 1000 };
+export const FAILED_JOB_RETENTION = { age: 7 * 24 * 3600, count: 5000 };
 
 // With Redis down, BullMQ holds a command until the connection returns. A
 // caller answering an HTTP request cannot wait that long.
@@ -26,7 +27,7 @@ export interface RunQueueOptions {
 }
 
 /** Rejects with `message` unless `work` settles within `ms`. */
-function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+export function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(message)), ms);
@@ -76,7 +77,7 @@ export class RunQueue {
   /**
    * Rejects when Redis does not take the job in time. The job may still be
    * added once Redis returns; that is harmless, because a run its caller has
-   * since failed is no longer queued and no worker will claim it.
+   * since failed or deleted is no longer queued and no worker will claim it.
    */
   async enqueue(runId: string): Promise<void> {
     const adding = this.queue.add('run', { runId });

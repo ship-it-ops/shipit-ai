@@ -23,6 +23,7 @@ import {
   type UpdateAgentPatch,
 } from '@shipit-ai/agents';
 import { requireCapability } from '../middleware/require-auth.js';
+import { blockingChecks } from '../services/ai/ai-status-service.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -64,7 +65,7 @@ const PG_INT_MAX = 2_147_483_647;
  * Reads If-Match as a revision. `undefined` (no header) forces the write;
  * `null` means the header was present but unusable.
  */
-function parseIfMatch(header: unknown): number | undefined | null {
+export function parseIfMatch(header: unknown): number | undefined | null {
   if (header === undefined) return undefined;
   if (typeof header !== 'string') return null;
   const raw = header.replace(/^"|"$/g, '');
@@ -129,7 +130,7 @@ const agentsRoutes: FastifyPluginAsync = async (server) => {
           message: 'Agent features are not available on this server.',
         },
         checks: status
-          ? status.checks.filter((c) => !c.ok)
+          ? blockingChecks(status)
           : [
               {
                 name: 'enabled',
@@ -141,6 +142,18 @@ const agentsRoutes: FastifyPluginAsync = async (server) => {
       return null;
     }
     return { store, ai };
+  }
+
+  // An archived agent must not keep being started. The archive has already
+  // happened, so a failure here is logged and not answered; the firer refuses
+  // an archived agent either way.
+  async function turnTriggersOff(request: FastifyRequest, agentId: string): Promise<void> {
+    try {
+      const kinds = await server.triggerStore?.disableForTarget(agentId, actorOf(request));
+      if (kinds?.includes('schedule')) server.notifyTriggersChanged?.();
+    } catch (err) {
+      request.log.error({ err }, 'agents: could not turn off the triggers of an archived agent');
+    }
   }
 
   // Shape check, then instance policy (known model, limits under the ceilings),
@@ -459,6 +472,7 @@ const agentsRoutes: FastifyPluginAsync = async (server) => {
       }
       try {
         await ctx.store.archive(request.params.id, expected, actorOf(request));
+        await turnTriggersOff(request, request.params.id);
         return reply.status(204).send();
       } catch (err) {
         return replyForStoreError(request, reply, err);

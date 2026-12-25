@@ -123,6 +123,34 @@ describe('AiGate', () => {
     expect(screen.getByLabelText('Question')).toHaveValue('who owns checkout');
   });
 
+  it('does not list the optional key check as a missing prerequisite', async () => {
+    const noKey = {
+      name: 'key',
+      ok: false,
+      detail: 'SHIPIT_AGENT_PLATFORM_KEY is not set.',
+      optional: true,
+    } as const;
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce({
+      ...NO_DATABASE,
+      checks: [...NO_DATABASE.checks, noKey],
+    });
+    const { client } = renderWithQuery(<AiGate need="runs">page body</AiGate>);
+    await screen.findByText('Agents are not available yet');
+    expect(screen.queryByText(noKey.detail)).not.toBeInTheDocument();
+
+    // Nor in the notice above a page that was already shown.
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce(ALL_OK);
+    await act(() => client.refetchQueries({ queryKey: ['ai', 'status'] }));
+    await screen.findByText('page body');
+    vi.mocked(fetchAiStatus).mockResolvedValueOnce({
+      ...NO_RUNNER,
+      checks: [...NO_RUNNER.checks, noKey],
+    });
+    await act(() => client.refetchQueries({ queryKey: ['ai', 'status'] }));
+    await screen.findByText('No agent runner has checked in for 60 seconds.');
+    expect(screen.queryByText(noKey.detail)).not.toBeInTheDocument();
+  });
+
   it('has no axe violations when blocked', async () => {
     vi.mocked(fetchAiStatus).mockResolvedValue(NO_DATABASE);
     const { container } = renderWithQuery(<AiGate need="definitions">editor</AiGate>);

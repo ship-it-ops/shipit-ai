@@ -70,6 +70,9 @@ const RUN: Run = {
   steps: 2,
   cancelRequested: false,
   warnings: [],
+  triggerId: null,
+  sourceRunId: null,
+  chainDepth: 0,
   createdAt: '2026-10-04T10:00:00.000Z',
   startedAt: '2026-10-04T10:00:01.000Z',
   finishedAt: '2026-10-04T10:00:05.500Z',
@@ -152,7 +155,7 @@ describe('RunView', () => {
     expect(screen.getByText('v3')).toBeInTheDocument();
     expect(screen.getByText('ada@example.com')).toBeInTheDocument();
     expect(screen.getByText('1,500')).toBeInTheDocument(); // tokens
-    expect(screen.getByText('4.5 s')).toBeInTheDocument(); // started → finished
+    expect(screen.getByText('5 s')).toBeInTheDocument(); // started → finished, as Activity shows it
   });
 
   it('shows the transcript with each call’s audit detail', async () => {
@@ -220,6 +223,22 @@ describe('RunView', () => {
     expect(
       screen.getByText('graph.graph_query needs approval before it runs.'),
     ).toBeInTheDocument();
+  });
+
+  it('links a chained run to the run it followed', async () => {
+    vi.mocked(getRun).mockResolvedValue({
+      ...RUN,
+      triggerKind: 'run_completed',
+      triggeredBy: 'trigger:t1',
+      triggerId: 't1',
+      sourceRunId: 'r0',
+      chainDepth: 1,
+    });
+    view();
+    expect(await screen.findByRole('link', { name: 'r0' })).toHaveAttribute('href', '/ai/runs/r0');
+    expect(screen.getByText('After run')).toBeInTheDocument();
+    expect(screen.getByText('After another run')).toBeInTheDocument();
+    expect(screen.queryByText('Started by')).not.toBeInTheDocument();
   });
 
   it('says so when the run does not exist', async () => {

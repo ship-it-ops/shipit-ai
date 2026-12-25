@@ -67,11 +67,14 @@ Process-level variables, read outside the YAML:
 | ------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------- |
 | `SHIPIT_CONFIG`                                                     | all            | Explicit path to `shipit.config.yaml` (default: walk up from the working directory)                       |
 | `SHIPIT_SECRET_STORE`                                               | api-server     | `file` (default) or `gsm`; `gsm` needs `GOOGLE_CLOUD_PROJECT`                                             |
+| `SHIPIT_AGENT_PLATFORM_KEY`                                         | api-server     | 32 random bytes, base64, no trailing newline. Seals webhook trigger secrets (see below)                   |
 | `SHIPIT_GITHUB_APP_KEY_DIR`                                         | api-server     | Where App private keys, webhook secrets and Kubernetes credentials are written (default `~/.shipit/keys`) |
 | `SHIPIT_FORCE_SETUP_MODE=1`                                         | api-server     | Development hatch into setup mode                                                                         |
 | `MCP_TRANSPORT`, `MCP_HTTP_PORT`                                    | mcp-server     | `http` (default) or `stdio`; port 3002                                                                    |
 | `NEO4J_USERNAME`, `NEO4J_DATABASE`                                  | core-writer    | Its own driver settings; `NEO4J_DATABASE` matters on Aura                                                 |
 | `DATABASE_MIGRATOR_URL`, `DATABASE_SUPERUSER_URL`, `MIGRATIONS_DIR` | migrations CLI | Role-specific connection strings for `pnpm db:migrate` / `pnpm db:bootstrap`                              |
+
+`SHIPIT_AGENT_PLATFORM_KEY` is generated with `openssl rand -base64 32`. It is read straight from the environment, never from the secrets registry, so deliver it as a variable with no trailing newline. Without it, or with a malformed value, webhook triggers are unavailable and everything else works; `GET /api/ai/status` reports it as the optional `key` check. A new value cannot open secrets sealed under the old one, so each webhook's secret then has to be replaced. The compose file passes it to `api-server` from the host.
 
 The web UI is different: it consumes only `frontend.*`, flattened into `NEXT_PUBLIC_SHIPIT_*` variables **at build time**, so the image is built with `SHIPIT_API_URL` as a build argument (`/api` on a single-origin deployment) and needs `shipit.config.yaml` present during the build.
 

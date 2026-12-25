@@ -383,6 +383,23 @@ curl -s -X POST localhost:3001/api/runs/$RUN/messages \
 curl -s localhost:3001/api/runs/$RUN/messages | jq '.toolCalls[] | {toolId, status}'
 ```
 
+Triggers (an agent page's **Triggers** tab) start runs on a schedule, from a
+webhook or after another agent's run. The runner fires schedules and chains, so
+it must be running. A trigger starts the published version only.
+
+Webhook triggers also need a platform key, which seals their secrets. It is 32
+random bytes as standard base64, read from the environment only. Export it
+before `pnpm dev`:
+
+```bash
+export SHIPIT_AGENT_PLATFORM_KEY=$(openssl rand -base64 32)
+```
+
+Keep the value and reuse it: a secret sealed under one key cannot be opened with
+another, so after a change each webhook's secret must be replaced. Without a key
+webhook triggers are unavailable and everything else works. The
+[API reference](api-reference.md#trigger-webhook) has a signed `curl` example.
+
 The runner's suites need Postgres and Redis; the live model check needs ADC:
 
 ```bash

@@ -253,6 +253,23 @@ describe('AgentEditor, existing agent', () => {
     expect(archiveAgent).toHaveBeenCalledWith('a1', 5);
   });
 
+  it('offers the Triggers tab only to someone who may edit agents', async () => {
+    const { unmount } = renderWithQuery(<AgentEditor agentId="a1" />);
+    await screen.findByLabelText('Name');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Definition',
+      'Triggers',
+      'Runs',
+      'Versions',
+    ]);
+    unmount();
+
+    capabilities = ['agents:read'];
+    renderWithQuery(<AgentEditor agentId="a1" />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByRole('tab', { name: 'Triggers' })).not.toBeInTheDocument();
+  });
+
   it('does not offer archiving the built-in agent', async () => {
     vi.mocked(getAgent).mockResolvedValue({ ...AGENT, builtin: true });
     renderWithQuery(<AgentEditor agentId="a1" />);

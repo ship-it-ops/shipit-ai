@@ -1,6 +1,6 @@
 // Client for the agent platform's API: instance status, the model and tool
-// catalogs, agent definitions (/api/agents) and runs (/api/runs). Types mirror
-// what api-server returns; see packages/agents and packages/api-server/src/routes.
+// catalogs, agent definitions (/api/agents), runs (/api/runs) and triggers
+// (/api/triggers). Types mirror what api-server returns; see packages/agents and packages/api-server/src/routes.
 import { fetchApi } from './api';
 import { clientConfig } from './client-config';
 
@@ -8,13 +8,15 @@ const API_URL = clientConfig.api.url;
 
 // ── Instance status and catalogs ─────────────────────────────────────────
 
-export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner';
+export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner' | 'key';
 
 export interface AiCheck {
   name: AiCheckName;
   ok: boolean;
   /** Safe to show to any signed-in user. */
   detail: string;
+  /** Does not decide `available`. */
+  optional?: true;
 }
 
 export interface AiStatus {
@@ -161,6 +163,12 @@ export interface Run {
   definition: AgentDefinition;
   triggerKind: string;
   triggeredBy: string;
+  /** The trigger that started it; null for a run by hand or by API. */
+  triggerId: string | null;
+  /** The run a `run_completed` trigger started it after. */
+  sourceRunId: string | null;
+  /** How many runs led to it through such triggers; 0 for the first. */
+  chainDepth: number;
   mode: 'task' | 'chat';
   status: RunStatus;
   input: unknown;
@@ -247,6 +255,48 @@ export interface StartRunInput {
   mode?: 'task' | 'chat';
   /** Run the unpublished draft (needs agents:write). */
   draft?: boolean;
+}
+
+// ── Triggers ─────────────────────────────────────────────────────────────
+
+export type TriggerKind = 'schedule' | 'webhook' | 'run_completed';
+
+export type WritePolicy = 'as_granted' | 'always_ask';
+
+export interface TriggerFiring {
+  triggerId: string;
+  dedupeKey: string;
+  runId: string | null;
+  outcome: 'started' | 'rate_limited' | 'loop_blocked' | 'skipped';
+  detail: string;
+  firedAt: string;
+}
+
+export interface Trigger {
+  id: string;
+  targetId: string;
+  kind: TriggerKind;
+  config: Record<string, unknown>;
+  inputTemplate: string | null;
+  writePolicy: WritePolicy;
+  enabled: boolean;
+  hasSecret: boolean;
+  revision: number;
+  webhookPath: string | null;
+  /** In the list only. */
+  lastFiring?: TriggerFiring | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TriggerInput {
+  kind: TriggerKind;
+  config: Record<string, unknown>;
+  inputTemplate?: string | null;
+  writePolicy?: WritePolicy;
+  enabled?: boolean;
 }
 
 // ── Errors ───────────────────────────────────────────────────────────────
@@ -341,8 +391,11 @@ export const fetchModels = () => request<ModelCatalog>('/api/ai/models');
 
 export const fetchTools = () => request<{ tools: ToolInfo[] }>('/api/tools');
 
-export const listAgents = (opts: { includeArchived?: boolean } = {}) =>
-  request<Page<Agent>>(`/api/agents${query({ includeArchived: opts.includeArchived })}`);
+/** Without a limit the server answers with its first 50; it gives at most 200. */
+export const listAgents = (opts: { includeArchived?: boolean; limit?: number } = {}) =>
+  request<Page<Agent>>(
+    `/api/agents${query({ includeArchived: opts.includeArchived, limit: opts.limit })}`,
+  );
 
 export const getAgent = (id: string) => request<Agent>(`/api/agents/${encodeURIComponent(id)}`);
 
@@ -393,3 +446,42 @@ export const cancelRun = (id: string) =>
 
 /** The live stream's URL; see run-stream.ts. */
 export const runStreamUrl = (id: string) => `${API_URL}/api/runs/${encodeURIComponent(id)}/stream`;
+
+export const listTriggers = (targetId: string) =>
+  request<{ items: Trigger[] }>(`/api/triggers${query({ targetId })}`);
+
+/** The answer for a webhook trigger carries its secret, which is not readable again. */
+export const createTrigger = (targetId: string, input: TriggerInput) =>
+  request<Trigger & { secret?: string }>('/api/triggers', {
+    method: 'POST',
+    body: { targetId, ...input },
+  });
+
+export const updateTrigger = (
+  id: string,
+  revision: number,
+  patch: Partial<Omit<TriggerInput, 'kind'>>,
+) =>
+  request<Trigger>(`/api/triggers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: patch,
+    ifMatch: revision,
+  });
+
+export const deleteTrigger = (id: string, revision: number) =>
+  request<void>(`/api/triggers/${encodeURIComponent(id)}`, { method: 'DELETE', ifMatch: revision });
+
+export const rotateTriggerSecret = (id: string, revision: number) =>
+  request<Trigger & { secret: string }>(`/api/triggers/${encodeURIComponent(id)}/rotate-secret`, {
+    method: 'POST',
+    ifMatch: revision,
+  });
+
+/**
+ * Where a sender delivers, as an absolute URL; null for a trigger that is not a webhook.
+ * A production build's API base is relative (same origin), so it resolves against the page.
+ */
+export const webhookUrl = (trigger: Trigger) =>
+  trigger.webhookPath === null
+    ? null
+    : new URL(`${API_URL}${trigger.webhookPath}`, window.location.origin).toString();

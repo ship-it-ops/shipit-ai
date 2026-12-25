@@ -45,6 +45,17 @@ describe.skipIf(!DATABASE_TEST_URL)('runMigrations — Postgres integration', ()
     expect(second.alreadyApplied).toEqual(await appliedVersions(database.db));
   });
 
+  it('refuses a webhook trigger that has no secret', async () => {
+    database = await createTestDatabase();
+    await runMigrations({ db: database.db, dir: MIGRATIONS_DIR });
+    await expect(
+      database.db.query(
+        `INSERT INTO triggers (id, target_id, kind, write_policy, created_by, updated_by)
+         VALUES (gen_random_uuid(), gen_random_uuid(), 'webhook', 'always_ask', 'a', 'a')`,
+      ),
+    ).rejects.toThrow(/triggers_secret_only_for_webhook/);
+  });
+
   it('treats a missing directory as nothing to apply', async () => {
     database = await createTestDatabase();
     const result = await runMigrations({

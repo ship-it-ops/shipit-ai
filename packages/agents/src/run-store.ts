@@ -50,6 +50,11 @@ export interface RunRecord {
   depth: number;
   triggerKind: RunTriggerKind;
   triggeredBy: string;
+  triggerId: string | null;
+  /** The finished run this one was chained from. */
+  sourceRunId: string | null;
+  /** How many chained runs led to this one; 0 for a run nothing chained. */
+  chainDepth: number;
   mode: RunMode;
   writePolicy: RunWritePolicy;
   status: RunStatus;
@@ -116,6 +121,9 @@ export interface CreateRunInput {
   /** The opening messages, usually one user message. */
   messages: StoredMessage[];
   parentRunId?: string | null;
+  triggerId?: string | null;
+  /** The finished run a run_completed trigger reacted to. */
+  sourceRunId?: string | null;
 }
 
 export interface StartToolCallInput {
@@ -178,6 +186,9 @@ interface RunRow {
   depth: number;
   trigger_kind: RunTriggerKind;
   triggered_by: string;
+  trigger_id: string | null;
+  source_run_id: string | null;
+  chain_depth: number;
   mode: RunMode;
   write_policy: RunWritePolicy;
   status: RunStatus;
@@ -243,6 +254,9 @@ function toRun(row: RunRow): RunRecord {
     depth: row.depth,
     triggerKind: row.trigger_kind,
     triggeredBy: row.triggered_by,
+    triggerId: row.trigger_id,
+    sourceRunId: row.source_run_id,
+    chainDepth: row.chain_depth,
     mode: row.mode,
     writePolicy: row.write_policy,
     status: row.status,
@@ -322,42 +336,61 @@ export class RunStore {
   constructor(private readonly db: Db) {}
 
   async create(input: CreateRunInput): Promise<RunRecord> {
+    return this.db.tx((client) => this.createIn(client, input));
+  }
+
+  /**
+   * create() inside the caller's transaction. The client must be inside a
+   * transaction: the run and its messages are written one after the other.
+   */
+  async createIn(client: SqlClient, input: CreateRunInput): Promise<RunRecord> {
     const id: string = randomUUID();
-    return this.db.tx(async (client) => {
-      let rootRunId = id;
-      let depth = 0;
-      if (input.parentRunId) {
-        const parent = await client.query<{ root_run_id: string; depth: number }>(
-          'SELECT root_run_id, depth FROM runs WHERE id = $1',
-          [input.parentRunId],
-        );
-        if (!parent.rows[0]) throw new RunNotFoundError(input.parentRunId);
-        rootRunId = parent.rows[0].root_run_id;
-        depth = parent.rows[0].depth + 1;
-      }
-      const { rows } = await client.query<RunRow>(
-        `INSERT INTO runs (id, agent_id, agent_version, definition, parent_run_id, root_run_id,
-                           depth, trigger_kind, triggered_by, mode, write_policy, input)
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
-         RETURNING *`,
-        [
-          id,
-          input.agentId,
-          input.agentVersion,
-          json(input.definition),
-          input.parentRunId ?? null,
-          rootRunId,
-          depth,
-          input.triggerKind,
-          input.triggeredBy,
-          input.mode,
-          input.writePolicy ?? 'as_granted',
-          json(input.input),
-        ],
+    let rootRunId = id;
+    let depth = 0;
+    if (input.parentRunId) {
+      const parent = await client.query<{ root_run_id: string; depth: number }>(
+        'SELECT root_run_id, depth FROM runs WHERE id = $1',
+        [input.parentRunId],
       );
-      await insertMessages(client, id, 0, input.messages);
-      return toRun(rows[0]!);
-    });
+      if (!parent.rows[0]) throw new RunNotFoundError(input.parentRunId);
+      rootRunId = parent.rows[0].root_run_id;
+      depth = parent.rows[0].depth + 1;
+    }
+    let chainDepth = 0;
+    if (input.sourceRunId) {
+      const source = await client.query<{ chain_depth: number }>(
+        'SELECT chain_depth FROM runs WHERE id = $1',
+        [input.sourceRunId],
+      );
+      if (!source.rows[0]) throw new RunNotFoundError(input.sourceRunId);
+      chainDepth = source.rows[0].chain_depth + 1;
+    }
+    const { rows } = await client.query<RunRow>(
+      `INSERT INTO runs (id, agent_id, agent_version, definition, parent_run_id, root_run_id,
+                         depth, trigger_kind, triggered_by, mode, write_policy, input,
+                         trigger_id, source_run_id, chain_depth)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15)
+       RETURNING *`,
+      [
+        id,
+        input.agentId,
+        input.agentVersion,
+        json(input.definition),
+        input.parentRunId ?? null,
+        rootRunId,
+        depth,
+        input.triggerKind,
+        input.triggeredBy,
+        input.mode,
+        input.writePolicy ?? 'as_granted',
+        json(input.input),
+        input.triggerId ?? null,
+        input.sourceRunId ?? null,
+        chainDepth,
+      ],
+    );
+    await insertMessages(client, id, 0, input.messages);
+    return toRun(rows[0]!);
   }
 
   async get(id: string): Promise<RunRecord | null> {

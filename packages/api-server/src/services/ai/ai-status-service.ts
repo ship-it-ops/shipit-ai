@@ -9,13 +9,15 @@ import { EXPECTED_SCHEMA_VERSION, RUNNER_HEARTBEAT_KEY, type Db } from '@shipit-
 // Defined in @shipit-ai/agents, which the runner also writes it from.
 export { RUNNER_HEARTBEAT_KEY };
 
-export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner';
+export type AiCheckName = 'enabled' | 'database' | 'schema' | 'models' | 'runner' | 'key';
 
 export interface AiCheck {
   name: AiCheckName;
   ok: boolean;
   /** Safe to show to any signed-in user: never contains a host, URL or driver message. */
   detail: string;
+  /** Does not decide `available`. */
+  optional?: true;
 }
 
 export interface AiStatus {
@@ -32,6 +34,8 @@ export interface AiStatusServiceOptions {
   db: Db | null;
   /** null when Redis is not configured. Only `get` is used. */
   redis: { get(key: string): Promise<string | null> } | null;
+  /** Whether SHIPIT_AGENT_PLATFORM_KEY holds a usable key. */
+  platformKey: boolean;
   /** How long a computed status is reused. Defaults to 5s; tests pass 0. */
   cacheMs?: number;
   /** How long the runner check waits for Redis. Defaults to 2 s. */
@@ -42,6 +46,11 @@ export interface AiStatusServiceOptions {
 
 const pass = (name: AiCheckName, detail: string): AiCheck => ({ name, ok: true, detail });
 const fail = (name: AiCheckName, detail: string): AiCheck => ({ name, ok: false, detail });
+
+/** The failing checks that make agents unavailable; optional ones are left out. */
+export function blockingChecks(status: AiStatus): AiCheck[] {
+  return status.checks.filter((c) => !c.ok && !c.optional);
+}
 
 export class AiStatusService {
   private cached: { at: number; status: AiStatus } | null = null;
@@ -66,8 +75,18 @@ export class AiStatusService {
     return {
       available: checks.every((c) => c.ok),
       definitionsAvailable: enabled.ok && database.ok && schema.ok,
-      checks,
+      checks: [...checks, this.checkKey()],
     };
+  }
+
+  private checkKey(): AiCheck {
+    const check = this.opts.platformKey
+      ? pass('key', 'The platform key is set.')
+      : fail(
+          'key',
+          'SHIPIT_AGENT_PLATFORM_KEY is not set, or is not 32 bytes of base64. Webhook triggers need it.',
+        );
+    return { ...check, optional: true };
   }
 
   private async checkDatabase(): Promise<[AiCheck, AiCheck]> {

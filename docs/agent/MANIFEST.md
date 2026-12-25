@@ -3,6 +3,10 @@
 <!-- Generated from the notes' frontmatter by ship-agent-context (`agent_context.py index`).
      Do not edit by hand; if this file conflicts in a merge, regenerate it. -->
 
+## Unfinished work
+
+- [agents-milestone-2-triggers](status/agents-milestone-2-triggers.md) — Agents Milestone 2 (triggers and chaining) is built, reviewed and checked by hand on agents-triggers; next is a pull request when the owner asks for one
+
 ## Instructions
 
 - [integrate-through-pull-requests](instructions/integrate-through-pull-requests.md) — Integrate a branch into main only through a pull request: never merge into main locally; the pull request runs its checks and is merged from there.

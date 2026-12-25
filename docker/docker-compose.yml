@@ -93,6 +93,8 @@ services:
       REDIS_URL: redis://redis:6379
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-shipit-dev}
       DATABASE_URL: postgres://shipit:${POSTGRES_PASSWORD:-shipit-dev}@postgres:5432/shipit
+      # Seals webhook trigger secrets (32 bytes, base64). Empty leaves webhook triggers off.
+      SHIPIT_AGENT_PLATFORM_KEY: ${SHIPIT_AGENT_PLATFORM_KEY:-}
       # The config file has no fallback for these three; the loader refuses to
       # start without them. The URLs are what a browser on the host uses.
       NEO4J_USER: ${NEO4J_USER:-neo4j}

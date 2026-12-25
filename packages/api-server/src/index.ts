@@ -33,6 +33,11 @@ import {
   RUN_EVENTS_CHANNEL,
   RunQueue,
   RunStore,
+  SecretBox,
+  PLATFORM_KEY_ENV,
+  TRIGGERS_CHANGED_CHANNEL,
+  TriggerFirer,
+  TriggerStore,
   createDb,
   createPool,
   type Db,
@@ -461,6 +466,29 @@ async function main() {
     config.ai.enabled && agentDb && config.backend.redis.url
       ? new RunQueue({ redisUrl: config.backend.redis.url })
       : undefined;
+  // Trigger definitions need only the database. Firing one starts a run, so the
+  // firer needs the queue too.
+  const triggerStore = agentDb ? new TriggerStore(agentDb) : undefined;
+  const triggerFirer =
+    agentDb && runQueue
+      ? new TriggerFirer({
+          db: agentDb,
+          queue: runQueue,
+          models: config.ai.models,
+          maxRunsPerHour: config.ai.triggers.maxRunsPerHour,
+          maxChainDepth: config.ai.triggers.maxChainDepth,
+          log: (message) => console.warn(message),
+        })
+      : undefined;
+  // The runner also reconciles schedules on a timer, so a lost message only delays it.
+  const triggerRedis = runStoreRedis;
+  const notifyTriggersChanged = triggerRedis
+    ? () => {
+        triggerRedis.publish(TRIGGERS_CHANGED_CHANNEL, '1').catch((err: Error) => {
+          console.warn(`Could not tell the runner that triggers changed: ${err.message}`);
+        });
+      }
+    : undefined;
   // Live run updates: one subscriber connection (a subscribed ioredis client
   // can do nothing else) fanned out to every open /api/runs/:id/stream.
   let runEventsSubscriber: Redis | null = null;
@@ -475,10 +503,13 @@ async function main() {
     });
     runEvents = new RunEventHub(runEventsSubscriber);
   }
+  // null when the key is missing or malformed: only what needs a secret is off.
+  const secretBox = SecretBox.fromBase64Key(process.env[PLATFORM_KEY_ENV]);
   const aiStatus = new AiStatusService({
     config: config.ai,
     db: agentDb,
     redis: runStoreRedis,
+    platformKey: secretBox !== null,
     log: (message) => console.warn(message),
   });
   console.log(
@@ -576,6 +607,10 @@ async function main() {
     runStore: agentDb ? new RunStore(agentDb) : undefined,
     runQueue,
     runEvents,
+    triggerStore,
+    triggerFirer,
+    secretBox,
+    notifyTriggersChanged,
     aiStatus,
     knowledgeStatus,
     knowledgeStore: knowledgeStore ?? undefined,

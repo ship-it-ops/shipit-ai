@@ -47,10 +47,18 @@ import aiRoutes from './routes/ai.js';
 import knowledgeRoutes from './routes/knowledge.js';
 import connectorContainerRoutes from './routes/connector-containers.js';
 import agentsRoutes from './routes/agents.js';
+import triggersRoutes from './routes/triggers.js';
+import triggerWebhookRoutes from './routes/trigger-webhook.js';
 import runsRoutes, { type RunEnqueuer } from './routes/runs.js';
 import toolsRoutes from './routes/tools.js';
 import type { RunEventHub } from './services/ai/run-event-hub.js';
-import type { AgentStore, RunStore } from '@shipit-ai/agents';
+import type {
+  AgentStore,
+  RunStore,
+  SecretBox,
+  TriggerFirer,
+  TriggerStore,
+} from '@shipit-ai/agents';
 import type { AiStatusService } from './services/ai/ai-status-service.js';
 import type { KnowledgeStatusService } from './services/knowledge/knowledge-status-service.js';
 import type { FeedbackService } from './services/feedback-service.js';
@@ -131,6 +139,13 @@ export interface CreateServerOptions {
   // Agent runs and the queue the runner works from. Optional for the same reason.
   runStore?: RunStore;
   runQueue?: RunEnqueuer;
+  // Triggers. Optional for the same reason; without a secretBox only webhook
+  // triggers are unavailable.
+  triggerStore?: TriggerStore;
+  triggerFirer?: TriggerFirer;
+  secretBox?: SecretBox | null;
+  /** Tells the runner that schedule triggers changed. Best-effort. */
+  notifyTriggersChanged?: () => void;
   // Fan-out of the runner's run events to open streams. Optional: without it
   // GET /api/runs/:id/stream answers 503.
   runEvents?: RunEventHub;
@@ -152,6 +167,9 @@ declare module 'fastify' {
     resolved: ResolvedSecrets;
   }
 }
+
+/** Requests a minute from one address, on every route (the global rate limit below). */
+export const RATE_LIMIT_PER_ADDRESS_MAX = 200;
 
 export async function createServer(opts: CreateServerOptions = {}): Promise<FastifyInstance> {
   const server = Fastify({
@@ -342,7 +360,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   // Routes can override via { config: { rateLimit: {...} } } when they
   // need tighter or looser bounds.
   await server.register(rateLimit, {
-    max: 200,
+    max: RATE_LIMIT_PER_ADDRESS_MAX,
     timeWindow: '1 minute',
     // Skip during tests so the suite isn't tracking per-IP counters
     // across hundreds of injected requests.
@@ -453,6 +471,18 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   if (opts.runQueue) {
     server.decorate('runQueue', opts.runQueue);
   }
+  if (opts.triggerStore) {
+    server.decorate('triggerStore', opts.triggerStore);
+  }
+  if (opts.triggerFirer) {
+    server.decorate('triggerFirer', opts.triggerFirer);
+  }
+  if (opts.secretBox) {
+    server.decorate('secretBox', opts.secretBox);
+  }
+  if (opts.notifyTriggersChanged) {
+    server.decorate('notifyTriggersChanged', opts.notifyTriggersChanged);
+  }
   if (opts.runEvents) {
     server.decorate('runEvents', opts.runEvents);
   }
@@ -505,6 +535,12 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   await server.register(knowledgeRoutes, { prefix: '/api/knowledge' });
   await server.register(connectorContainerRoutes, { prefix: '/api/connectors' });
   await server.register(agentsRoutes, { prefix: '/api/agents' });
+  // What starts an agent without a person: schedules, webhooks, other runs.
+  await server.register(triggersRoutes, { prefix: '/api/triggers' });
+  // A trigger's inbound webhook. Its own plugin so that its raw-body parser
+  // stays off the routes above. Public: the HMAC signature is its whole auth
+  // (require-auth's PUBLIC_PATH_PATTERNS).
+  await server.register(triggerWebhookRoutes, { prefix: '/api/triggers' });
   // Runs: start one (POST /api/agents/:id/runs), list and read them, chat, cancel.
   await server.register(runsRoutes, { prefix: '/api', keepaliveMs: opts.runStreamKeepaliveMs });
   // The tools an agent can be granted, for the editor's permission matrix.
