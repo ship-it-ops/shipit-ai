@@ -42,7 +42,7 @@ const START_WAIT_MS = 5_000;
 const CLOSE_TIMEOUT_MS = 2_000;
 
 /** The port over one BullMQ queue. BullMQ reports a scheduler's id as its `key`. */
-function bullmqSchedulers(queue: Queue<ScheduleJob>): SchedulerPort {
+export function bullmqSchedulers(queue: Queue<ScheduleJob>): SchedulerPort {
   return {
     async list() {
       const schedulers = await queue.getJobSchedulers();

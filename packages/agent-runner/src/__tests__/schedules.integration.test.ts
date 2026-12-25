@@ -17,7 +17,8 @@ import {
   type TriggerRecord,
 } from '@shipit-ai/agents';
 import { startRedisWithSlowSetup } from '@shipit-ai/agents/testing';
-import { Schedules } from '../triggers/schedules.js';
+import { ScheduleReconciler } from '../triggers/schedule-reconciler.js';
+import { bullmqSchedulers, Schedules } from '../triggers/schedules.js';
 import { scheduleTrigger } from './helpers/trigger-fixtures.js';
 
 const REDIS_URL = process.env.REDIS_TEST_URL;
@@ -115,6 +116,28 @@ describe.skipIf(!REDIS_URL)('Schedules — Redis', () => {
     await schedules.reconcile();
 
     expect((await queue!.getJobSchedulers()).map((s) => s.key)).toEqual(['knowledge-reconcile']);
+    expect(logged).toEqual([]);
+  });
+
+  // A re-upsert of an unchanged scheduler would move its next run, so a second
+  // pass must find nothing to do: BullMQ has to report back what it was given.
+  it.each([
+    ['0 9 * * 1', 'Europe/Berlin'],
+    ['*/15 9-17 * * 1-5', 'America/New_York'],
+    ['30 2 1 * *', 'UTC'],
+  ])('leaves an unchanged schedule alone when it reconciles again: %s %s', async (cron, tz) => {
+    build();
+    const trigger = scheduleTrigger(cron, tz);
+    const port = bullmqSchedulers(queue!);
+    const reconciler = new ScheduleReconciler({
+      triggers: { listEnabled: async () => [trigger] },
+      scheduler: port,
+      log: (message) => logged.push(message),
+    });
+
+    expect(await reconciler.reconcile()).toEqual({ upserted: 1, removed: 0, failed: 0 });
+    expect(await port.list()).toEqual([{ id: schedulerIdFor(trigger.id), cron, timezone: tz }]);
+    expect(await reconciler.reconcile()).toEqual({ upserted: 0, removed: 0, failed: 0 });
     expect(logged).toEqual([]);
   });
 
