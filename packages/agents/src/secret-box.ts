@@ -44,7 +44,9 @@ export class SecretBox {
     if (bytes.length !== KEY_BYTES) return null;
     // Buffer.from skips what it cannot decode, so only a round trip proves the input was base64.
     const canonical = bytes.toString('base64');
-    if (key !== canonical && key !== canonical.replace(/=+$/, '')) return null;
+    // '=' only ever appears as trailing padding, so the part before it is the unpadded spelling.
+    const unpadded = canonical.split('=')[0];
+    if (key !== canonical && key !== unpadded) return null;
     return new SecretBox(bytes);
   }
 
