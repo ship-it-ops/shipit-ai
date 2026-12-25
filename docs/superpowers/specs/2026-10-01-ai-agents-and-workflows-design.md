@@ -985,6 +985,8 @@ Where the code that exists differs from, or settles, the text above. The plan
 
 - **A chain has its own columns (D1).** `runs` has `source_run_id` and `chain_depth`.
   `parent_run_id` and `depth` stay for agent-as-tool calls, whose cap (`ai.limits.maxDepth`, 3) is not the chain cap (`ai.triggers.maxChainDepth`, 10).
+  `source_run_id … REFERENCES runs (id) ON DELETE SET NULL`: a chained run outlives its
+  source (retention deletes runs) and keeps its `chain_depth`.
 - **What a firing records (D2).** Stored outcomes are `started`, `rate_limited`,
   `loop_blocked` and `skipped`, with a `detail` sentence. `duplicate` is an answer, not a
   row. Only a firing that started a run holds its key, so a dropped or failed delivery can
@@ -994,6 +996,10 @@ Where the code that exists differs from, or settles, the text above. The plan
 - **`agents:read` is a token scope too (D4),** beside `agents:run`.
 - **Which finished runs chain (D5).** Only task runs of a published version. A cancelled
   run never chains. `on: any` means succeeded or failed.
+- **A `run_completed` trigger's default input depends on `on`.** `{{ run.output }}` for
+  `on: succeeded`, as the text above says; `{{ run }}` (id, agent, status, output, error)
+  for `failed` and `any`, since a failed run's output is null. A trigger's own template
+  still wins.
 - **Trigger input is data (D6),** marked as such unless the template has no placeholder.
 - **Targets and kinds (D7).** Triggers target agents only. The `event` kind,
   `ai.triggers.maxQueuedEvents` and workflow targets are not built; the table's CHECK
@@ -1023,6 +1029,9 @@ Where the code that exists differs from, or settles, the text above. The plan
   Redis; firing needs the run queue.
 - **Webhook limits.** Two apply: 200 requests a minute per address and 120 a minute per
   trigger.
+- **The webhook path is public for `POST` only.** Any other method on
+  `/api/triggers/<id>/webhook` needs sign-in, so a later route there is not public by
+  accident.
 - **Runner.** Schedules reconcile at boot, on `shipit-triggers-changed` and every 60
   seconds; start waits at most 5 seconds and the runner stays up without Redis. A sweep
   every 15 seconds, and one as soon as the runner finishes a run, fires `run_completed`
