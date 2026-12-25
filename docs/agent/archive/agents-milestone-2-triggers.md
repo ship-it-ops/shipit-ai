@@ -1,6 +1,6 @@
 ---
 type: status
-status: active
+status: completed
 created: 2026-12-17
 updated: 2026-12-18
 summary: Agents Milestone 2 (triggers and chaining) is built, reviewed and checked by hand on agents-triggers; next is a pull request when the owner asks for one
@@ -18,12 +18,14 @@ paths:
 
 # Agents Milestone 2 (triggers and chaining) is built on agents-triggers; next is its pull request
 
+> Completed: pull request #163 for branch agents-triggers is merged
+
 ## What is done
 
 - All 13 tasks of `docs/superpowers/plans/2026-12-17-agents-triggers.md`, built test-first
   on `agents-triggers` (from `main` at `02602f6`), each reviewed. A whole-branch review
-  followed; its findings were fixed in one wave and that wave re-reviewed. Last commit of
-  the wave: `c103708`.
+  followed; its findings were fixed in one wave and that wave re-reviewed. The branch was
+  squash-merged as `6f7ee23` (pull request #163), so its own commits are not on `main`.
 - Checked by hand on 2026-12-18 on an isolated local stack; what was seen is under
   "Checked by hand" in [ai-agents-and-workflows](../plans/ai-agents-and-workflows.md).
 - Where the code differs from the spec: the spec's section "As built in Milestone 2".
