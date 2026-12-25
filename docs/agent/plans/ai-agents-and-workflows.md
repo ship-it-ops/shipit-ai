@@ -157,10 +157,35 @@ stay placeholders until their milestones. Merged to `main` on 2026-12-13 (pull r
 **Milestone 2 (triggers and chaining), built on branch `agents-triggers`**, per
 `docs/superpowers/plans/2026-12-17-agents-triggers.md`: schedules, API runs with the
 `agents:run` token scope, signed inbound webhooks, run B after A, the Triggers tab and the
-Activity run list; migration `0005`. Every task was reviewed. The check by hand on a running
-stack is still to do. The spec's "As built in Milestone 2" section says what differs, and
+Activity run list; migration `0005`. Every task was reviewed, then the whole branch, and its
+findings were fixed. The spec's "As built in Milestone 2" section says what differs, and
 [infra-agents-triggers](../briefs/infra-agents-triggers.md) asks the infra repo for its part.
 Where it stands: [agents-milestone-2-triggers](../status/agents-milestone-2-triggers.md).
+
+**Checked by hand on 2026-12-18**, at `c103708`, on an isolated local stack (api-server,
+agent-runner and web-ui against a scratch database migrated to `0005` and Redis database 5):
+
+1. A schedule `* * * * *` started a run on each minute tick, shown as `Schedule`; turned off,
+   it started none at the next tick; turned on again, it fired at the next tick.
+2. A signed `curl` to a webhook trigger answered `202` and started a run; the same delivery
+   id answered `200` `duplicate`; a wrong signature and an unknown trigger id answered the
+   same `401 INVALID_SIGNATURE`; a signed body that is not JSON answered `400 INVALID_BODY`.
+   The secret came back once, on create; a `GET` of the trigger has `hasSecret: true` only.
+3. With B following A (`on: any`): a draft run of A started no run of B; each published task
+   run of A (by hand, from the webhook and from the schedule) started one run of B, which
+   the run page shows as `After another run` with a link to A's run. B received A's whole
+   run, its error included.
+4. Not checked by hand: a token with `agents:run` and `agents:read`. Tokens need sign-in and
+   the Neo4j token store, which the local stack does not run; the api-server integration
+   suite covers it.
+5. Activity listed all of these, newest first, with what started each and, for runs started
+   by hand, who did.
+6. Without `SHIPIT_AGENT_PLATFORM_KEY`: the `key` check failed while agents stayed available,
+   the dialog's `From a webhook` option was disabled with the check's reason, the webhook
+   and creating a webhook trigger answered `503`, and the schedule kept firing.
+
+Every run ended `MODEL_ERROR`: the machine's Google credentials had expired (`invalid_rapt`),
+so no model answered. Nothing in the trigger path depends on it.
 
 ## Related
 

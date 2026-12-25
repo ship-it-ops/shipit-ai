@@ -5,7 +5,7 @@
 
 ## Unfinished work
 
-- [agents-milestone-2-triggers](status/agents-milestone-2-triggers.md) — Milestone 2 plan (docs/superpowers/plans/2026-12-17-agents-triggers.md) awaits owner review of its 12 decisions; then build its 13 tasks on agents-triggers
+- [agents-milestone-2-triggers](status/agents-milestone-2-triggers.md) — Agents Milestone 2 (triggers and chaining) is built, reviewed and checked by hand on agents-triggers; next is a pull request when the owner asks for one
 
 ## Instructions
 
