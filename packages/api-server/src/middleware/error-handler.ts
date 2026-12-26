@@ -6,7 +6,8 @@ export function errorHandler(
   reply: FastifyReply,
 ): void {
   const statusCode = error.statusCode ?? 500;
-  const code = error.code ?? 'INTERNAL_ERROR';
+  // @fastify/rate-limit refuses with a 429 that carries no code.
+  const code = error.code ?? (statusCode === 429 ? 'TOO_MANY_REQUESTS' : 'INTERNAL_ERROR');
   const message = statusCode >= 500 ? 'Internal server error' : error.message;
 
   reply.status(statusCode).send({

@@ -156,6 +156,28 @@ describe('RunsList', () => {
     expect(await screen.findByText('1–50 of 60')).toBeInTheDocument();
   });
 
+  // A page seen earlier comes back from the cache while it is fetched again;
+  // its old total must not send the list back to page 1.
+  it('does not step back on the stale total of a cached page', async () => {
+    let release: (value: { items: Run[]; total: number }) => void = () => {};
+    vi.mocked(listRuns).mockImplementation(async ({ offset } = {}) =>
+      offset
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : page([run({})], 120),
+    );
+    const { client } = renderWithQuery(<RunsList />);
+    expect(await screen.findByText('1–50 of 120')).toBeInTheDocument();
+    client.setQueryData(['runs', 'list', { limit: 50, offset: 50 }], page([], 30));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await act(async () => release(page([run({ id: 'r51' })], 120)));
+
+    expect(await screen.findByText('51–100 of 120')).toBeInTheDocument();
+    expect(listRuns).not.toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }));
+  });
+
   it('says so when there are no runs', async () => {
     vi.mocked(listRuns).mockResolvedValue(page([]));
     renderWithQuery(<RunsList />);

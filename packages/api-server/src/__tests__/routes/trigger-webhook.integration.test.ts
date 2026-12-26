@@ -662,8 +662,7 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
   // in these two tests is who answers, the handler (401) or a limiter (429).
   // Each uses a server of its own, so earlier requests have not been counted.
   const CHEAP = { 'x-shipit-signature': 'sha256=zz' };
-  // Whichever limiter refuses, the answer is the house 429; only the
-  // per-trigger one names its code (the global limiter's is unchanged).
+  // Whichever limiter refuses, the answer is the house 429 with the same code.
   const expectHouse429 = (res: Awaited<ReturnType<typeof deliver>>, code: string) => {
     expect(res.statusCode).toBe(429);
     expect(res.headers['retry-after']).toMatch(/^\d+$/);
@@ -713,7 +712,7 @@ describe.skipIf(!DATABASE_TEST_URL)('POST /api/triggers/:id/webhook — Postgres
       const res = await deliver(randomUUID(), BODY, CHEAP, fresh);
       expect(res.statusCode, `request ${i + 1}`).toBe(401);
     }
-    expectHouse429(await deliver(randomUUID(), BODY, CHEAP, fresh), 'INTERNAL_ERROR');
+    expectHouse429(await deliver(randomUUID(), BODY, CHEAP, fresh), 'TOO_MANY_REQUESTS');
     expect((await deliver(trigger.id, BODY, CHEAP, fresh)).statusCode).toBe(429);
     // Another address is not slowed.
     expect((await fromElsewhere(trigger.id)).statusCode).toBe(401);
