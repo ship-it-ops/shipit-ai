@@ -154,15 +154,15 @@ runs, archive), the tools-and-permissions matrix, the test panel, Ask on the Gra
 the run view, and the off-states from `GET /api/ai/status`. Activity, Tools and Workflows
 stay placeholders until their milestones. Merged to `main` on 2026-12-13 (pull request #159).
 
-**Milestone 2 (triggers and chaining), built on branch `agents-triggers`**, per
+**Milestone 2 (triggers and chaining), merged to `main` on 2026-12-25 (pull request #163)**, per
 `docs/superpowers/plans/2026-12-17-agents-triggers.md`: schedules, API runs with the
 `agents:run` token scope, signed inbound webhooks, run B after A, the Triggers tab and the
 Activity run list; migration `0005`. Every task was reviewed, then the whole branch, and its
 findings were fixed. The spec's "As built in Milestone 2" section says what differs, and
 [infra-agents-triggers](../briefs/infra-agents-triggers.md) asks the infra repo for its part.
-Where it stands: [agents-milestone-2-triggers](../status/agents-milestone-2-triggers.md).
+Not deployed yet. The hand-off, with the follow-ups it left: [agents-milestone-2-triggers](../archive/agents-milestone-2-triggers.md).
 
-**Checked by hand on 2026-12-18**, at `c103708`, on an isolated local stack (api-server,
+**Checked by hand on 2026-12-18**, on the branch before pull request #163's three review fixes, on an isolated local stack (api-server,
 agent-runner and web-ui against a scratch database migrated to `0005` and Redis database 5):
 
 1. A schedule `* * * * *` started a run on each minute tick, shown as `Schedule`; turned off,
