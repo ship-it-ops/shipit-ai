@@ -12,7 +12,7 @@ Base URL (local): `http://localhost:3001`
   - **any principal** — any signed-in session, bearer token, or the dev-fallback user when sign-in is off.
   - **admin** — role `admin`. Bearer-token principals are always `member`, so they never reach these.
   - **cap `x`** — the principal holds capability `x`. Admins hold `*`; members hold `graph:read`, `catalog:read`, `graph:write`, `agents:read`, `agents:run`; a token holds exactly its scopes.
-- **Rate limits:** 200 requests/minute per IP globally; stricter per-route limits are noted.
+- **Rate limits:** 200 requests/minute per IP globally, answered `429 TOO_MANY_REQUESTS` with `Retry-After`; stricter per-route limits are noted.
 - **YAML bodies** (`text/yaml`, `text/plain`, `application/x-yaml`) are accepted as raw strings by the schema routes.
 - **ETags:** connector instances, the schema and agents return an `ETag`; send it back as `If-Match` on writes to refuse blind overwrites (`409 VERSION_CONFLICT` with the server's current hash or revision). A missing `If-Match` forces the write.
 - **Neo4j-only groups** (`/api/graph`, `/api/query`, `/api/claims`, `/api/conflicts`, `/api/relations`, `/api/teams`, `/api/reconciliation`) are not registered when no graph database is wired (404).
@@ -302,7 +302,7 @@ The body is JSON, at most 65,536 bytes, with any content type. Without a deliver
 | `413`  | error                                   | The body is over the limit                                                                                                         |
 | `429`  | `RATE_LIMITED`                          | The trigger reached its runs-per-hour limit                                                                                        |
 | `429`  | `TOO_MANY_REQUESTS`, with `Retry-After` | More than 120 requests a minute to one trigger                                                                                     |
-| `429`  | error, with `Retry-After`               | More than the server's 200 requests a minute per address                                                                           |
+| `429`  | `TOO_MANY_REQUESTS`, with `Retry-After` | More than the server's 200 requests a minute per address                                                                           |
 | `503`  | `QUEUE_UNAVAILABLE`                     | The run could not be queued; send it again                                                                                         |
 | `503`  | `AI_UNAVAILABLE` + `checks`             | No platform key, agents cannot run right now, or the database failed (the `database` check; the same answer for every id)          |
 
