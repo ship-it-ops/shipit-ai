@@ -53,7 +53,6 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
         label: 'Activity',
         href: '/ai/activity',
         glyph: 'activity',
-        badge: 'Soon',
         also: ['/ai/runs'],
       },
       { label: 'Tools', href: '/ai/tools', glyph: 'package', badge: 'Soon' },

@@ -179,6 +179,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                 <Button
                   size="sm"
                   variant="ghost"
+                  aria-label={`Edit: ${describe(t)}`}
                   disabled={busy !== null}
                   onClick={() => setEditing({ trigger: t })}
                 >
@@ -188,6 +189,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label={`Replace secret: ${describe(t)}`}
                     disabled={busy !== null}
                     onClick={() => setReplacing(t)}
                   >
@@ -197,6 +199,7 @@ export function AgentTriggers({ agent }: { agent: Agent }) {
                 <Button
                   size="sm"
                   variant="ghost"
+                  aria-label={`Delete: ${describe(t)}`}
                   disabled={busy !== null}
                   onClick={() => setDeleting(t)}
                 >
@@ -322,6 +325,8 @@ function WebhookUrl({ url }: { url: string }) {
   );
 }
 
+const COPY_FAILED = 'Copy failed. Select the text and copy it.';
+
 function CopyButton({ value, label }: { value: string; label: string }) {
   const [outcome, setOutcome] = useState<'copied' | 'failed' | null>(null);
   const copy = async () => {
@@ -334,19 +339,21 @@ function CopyButton({ value, label }: { value: string; label: string }) {
     }
   };
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={label}
-      icon={<IconGlyph name={outcome === 'copied' ? 'check' : 'copy'} />}
-      onClick={() => void copy()}
-    >
-      {outcome === 'copied'
-        ? 'Copied'
-        : outcome === 'failed'
-          ? 'Copy failed. Select the text and copy it.'
-          : 'Copy'}
-    </Button>
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={label}
+        icon={<IconGlyph name={outcome === 'copied' ? 'check' : 'copy'} />}
+        onClick={() => void copy()}
+      >
+        {outcome === 'copied' ? 'Copied' : outcome === 'failed' ? COPY_FAILED : 'Copy'}
+      </Button>
+      {/* The button's name stays fixed, so a screen reader hears the outcome here. */}
+      <span role="status" className="sr-only">
+        {outcome === 'copied' ? 'Copied.' : outcome === 'failed' ? COPY_FAILED : ''}
+      </span>
+    </>
   );
 }
 

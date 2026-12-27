@@ -140,7 +140,6 @@ describe('Sidebar', () => {
     const ai = NAV_GROUPS.find((g) => g.label === 'AI')!;
     expect(ai.items.filter((i) => i.badge === 'Soon').map((i) => i.label)).toEqual([
       'Workflows',
-      'Activity',
       'Tools',
     ]);
   });

@@ -38,7 +38,9 @@ export function RunsList() {
   const total = runs.data?.total ?? 0;
   // Under a status filter the total can shrink past the page on screen.
   const lastOffset = Math.max(0, Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE);
-  if (runs.data && !loading && offset > lastOffset) setOffset(lastOffset);
+  // Only on a fresh answer: a page served from the cache while it is fetched
+  // again can carry an old total.
+  if (runs.data && !loading && !runs.isFetching && offset > lastOffset) setOffset(lastOffset);
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6 p-6">
