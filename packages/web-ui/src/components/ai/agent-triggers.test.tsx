@@ -177,17 +177,39 @@ describe('AgentTriggers', () => {
     await waitFor(() => expect(screen.getByRole('switch')).not.toBeChecked());
   });
 
+  it('names each row’s buttons after its trigger', async () => {
+    withItems(SCHEDULE, WEBHOOK);
+    renderWithQuery(<AgentTriggers agent={AGENT} />);
+    const schedule = 'Every schedule: 0 9 * * 1 (Europe/Berlin)';
+    const webhook = 'A webhook is delivered';
+    for (const name of [
+      `Edit: ${schedule}`,
+      `Delete: ${schedule}`,
+      `Edit: ${webhook}`,
+      `Replace secret: ${webhook}`,
+      `Delete: ${webhook}`,
+    ]) {
+      expect(await screen.findByRole('button', { name })).toBeInTheDocument();
+    }
+  });
+
   it('asks before deleting', async () => {
     withItems(SCHEDULE);
     vi.mocked(deleteTrigger).mockResolvedValue(undefined);
     renderWithQuery(<AgentTriggers agent={AGENT} />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: 'Delete: Every schedule: 0 9 * * 1 (Europe/Berlin)',
+      }),
+    );
     let dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent('Every schedule: 0 9 * * 1 (Europe/Berlin)');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(deleteTrigger).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Delete: Every schedule: 0 9 * * 1 (Europe/Berlin)' }),
+    );
     dialog = screen.getByRole('dialog');
     withItems();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
@@ -231,7 +253,9 @@ describe('AgentTriggers', () => {
     withItems(WEBHOOK);
     vi.mocked(rotateTriggerSecret).mockResolvedValue({ ...WEBHOOK, secret: 'shh-2', revision: 4 });
     renderWithQuery(<AgentTriggers agent={AGENT} />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Replace secret' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Replace secret: A webhook is delivered' }),
+    );
     let dialog = screen.getByRole('dialog', { name: "Replace this webhook's secret?" });
     expect(dialog).toHaveTextContent(
       'Senders using the current secret are refused from the moment you replace it, until they switch to the new one.',
@@ -240,7 +264,9 @@ describe('AgentTriggers', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(rotateTriggerSecret).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Replace secret' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Replace secret: A webhook is delivered' }),
+    );
     dialog = screen.getByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Replace secret' }));
     expect(rotateTriggerSecret).toHaveBeenCalledWith('t2', 3);
@@ -253,7 +279,9 @@ describe('AgentTriggers', () => {
     withItems(WEBHOOK);
     vi.mocked(rotateTriggerSecret).mockResolvedValue({ ...WEBHOOK, secret: 'shh-2', revision: 4 });
     const { client } = renderWithQuery(<AgentTriggers agent={AGENT} />);
-    const replace = await screen.findByRole('button', { name: 'Replace secret' });
+    const replace = await screen.findByRole('button', {
+      name: 'Replace secret: A webhook is delivered',
+    });
     vi.mocked(listTriggers).mockRejectedValue(new Error('The API is away.'));
     await userEvent.click(replace);
     await userEvent.click(
@@ -274,7 +302,9 @@ describe('AgentTriggers', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { ...window.navigator, clipboard: { writeText } });
     renderWithQuery(<AgentTriggers agent={AGENT} />);
-    await user.click(await screen.findByRole('button', { name: 'Replace secret' }));
+    await user.click(
+      await screen.findByRole('button', { name: 'Replace secret: A webhook is delivered' }),
+    );
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Replace secret' }),
     );
@@ -289,11 +319,19 @@ describe('AgentTriggers', () => {
     expect(writeText).toHaveBeenLastCalledWith('shh-2');
     expect(copySecret).toHaveTextContent('Copied');
 
+    // The button's name stays fixed, so the outcome is announced beside it.
+    const announced = () =>
+      within(panel)
+        .getAllByRole('status')
+        .map((s) => s.textContent);
+    expect(announced()).toEqual(['Copied.', 'Copied.']);
+
     // A refused clipboard says so instead of rejecting unhandled.
     writeText.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
     await user.click(copySecret);
     expect(copySecret).toHaveTextContent('Copy failed. Select the text and copy it.');
     expect(copySecret).not.toHaveTextContent('Copied');
+    expect(announced()).toEqual(['Copied.', 'Copy failed. Select the text and copy it.']);
   });
 
   it('uses the new revision for the next change right after a save', async () => {
@@ -313,7 +351,9 @@ describe('AgentTriggers', () => {
       inputTemplate: 'Weekly digest',
       revision: 5,
     });
-    const edit = screen.getByRole('button', { name: 'Edit' });
+    const edit = screen.getByRole('button', {
+      name: 'Edit: Every schedule: 0 9 * * 1 (Europe/Berlin)',
+    });
     await waitFor(() => expect(edit).toBeEnabled());
     await userEvent.click(edit);
     const dialog = screen.getByRole('dialog');
