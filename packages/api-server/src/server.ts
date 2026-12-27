@@ -50,10 +50,12 @@ import agentsRoutes from './routes/agents.js';
 import triggersRoutes from './routes/triggers.js';
 import triggerWebhookRoutes from './routes/trigger-webhook.js';
 import runsRoutes, { type RunEnqueuer } from './routes/runs.js';
+import approvalsRoutes from './routes/approvals.js';
 import toolsRoutes from './routes/tools.js';
 import type { RunEventHub } from './services/ai/run-event-hub.js';
 import type {
   AgentStore,
+  ApprovalStore,
   RunStore,
   SecretBox,
   TriggerFirer,
@@ -139,6 +141,8 @@ export interface CreateServerOptions {
   // Agent runs and the queue the runner works from. Optional for the same reason.
   runStore?: RunStore;
   runQueue?: RunEnqueuer;
+  // People's decisions on tool calls that asked. Optional for the same reason.
+  approvalStore?: ApprovalStore;
   // Triggers. Optional for the same reason; without a secretBox only webhook
   // triggers are unavailable.
   triggerStore?: TriggerStore;
@@ -471,6 +475,9 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   if (opts.runQueue) {
     server.decorate('runQueue', opts.runQueue);
   }
+  if (opts.approvalStore) {
+    server.decorate('approvalStore', opts.approvalStore);
+  }
   if (opts.triggerStore) {
     server.decorate('triggerStore', opts.triggerStore);
   }
@@ -543,6 +550,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   await server.register(triggerWebhookRoutes, { prefix: '/api/triggers' });
   // Runs: start one (POST /api/agents/:id/runs), list and read them, chat, cancel.
   await server.register(runsRoutes, { prefix: '/api', keepaliveMs: opts.runStreamKeepaliveMs });
+  // Decide the tool calls that asked a person first.
+  await server.register(approvalsRoutes, { prefix: '/api/approvals' });
   // The tools an agent can be granted, for the editor's permission matrix.
   await server.register(toolsRoutes, { prefix: '/api/tools' });
 

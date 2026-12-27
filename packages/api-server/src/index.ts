@@ -30,6 +30,7 @@ import { SettingsService } from './services/settings-service.js';
 import { FeedbackService } from './services/feedback-service.js';
 import {
   AgentStore,
+  ApprovalStore,
   RUN_EVENTS_CHANNEL,
   RunQueue,
   RunStore,
@@ -605,6 +606,7 @@ async function main() {
     resolved,
     agentStore,
     runStore: agentDb ? new RunStore(agentDb) : undefined,
+    approvalStore: agentDb ? new ApprovalStore(agentDb) : undefined,
     runQueue,
     runEvents,
     triggerStore,
