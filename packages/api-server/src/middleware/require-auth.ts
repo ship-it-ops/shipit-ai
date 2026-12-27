@@ -8,29 +8,36 @@ import {
   type RequestContext,
   SYSTEM_CONTEXT,
 } from '@shipit-ai/shared';
+import { RUN_TOKEN_PREFIX, type RunTokens } from '@shipit-ai/agents';
 
 // The auth boundary. Every request lands here before any route handler
 // runs. Resolution order:
 //
-//   1. accessControl.auth.enabled === false → synthesize a principal from
+//   0. Setup mode → only the setup allow-list answers (see below).
+//   1. Authorization: Bearer shipit_run_<runId>.<mac> → the agent of that run,
+//      while the run is running. Checked before the sign-in-off shortcut so an
+//      agent's request is the agent's in local development too.
+//   2. accessControl.auth.enabled === false → synthesize a principal from
 //      frontend.devUser. Existing local-dev flow keeps working without
 //      any IdP configured.
-//   2. Path matches the public allow-list (/api/health, /api/auth/*,
+//   3. Path matches the public allow-list (/api/health, /api/auth/*,
 //      /api/mcp/info; PUBLIC_PATH_PREFIXES), or method and path match a
 //      public pattern (POST /api/triggers/<uuid>/webhook;
 //      PUBLIC_PATH_PATTERNS) → attach an anonymous principal so the route
 //      can run without 401-ing pre-login probes.
-//   3. Authorization: Bearer <token> → MCP token path. Stage B5 fills in
-//      the validation; today it returns 401 with a clear "not yet
-//      implemented" code so callers know it's a wiring gap, not an auth
-//      failure.
-//   4. request.session.principal is set (populated by /api/auth/callback
+//   4. Authorization: Bearer <token> → personal (MCP) token, validated by
+//      TokenService.
+//   5. request.session.principal is set (populated by /api/auth/callback
 //      in Stage B4) → rebuild the RequestContext from the stored principal.
-//   5. None of the above → 401.
+//   6. None of the above → 401.
 
 declare module 'fastify' {
   interface FastifyRequest {
     ctx: RequestContext;
+  }
+  interface FastifyInstance {
+    /** Checks run tokens; absent when SHIPIT_AGENT_PLATFORM_KEY is not usable. */
+    runTokens?: RunTokens;
   }
   // Augmentation so request.session.principal is well-typed once Stage B4
   // sets it from the OIDC / GitHub callback. The optional field doesn't
@@ -133,6 +140,19 @@ function buildDevFallbackPrincipal(config: Config | undefined): AuthPrincipal {
   };
 }
 
+// An agent acting in a run: it may read the graph and edit it, nothing else.
+function agentPrincipal(agentId: string, runId: string): AuthPrincipal {
+  return {
+    id: `agent:${agentId}`,
+    email: '',
+    displayName: `agent:${agentId}`,
+    provider: 'agent',
+    role: 'member',
+    capabilities: ['graph:read', 'graph:write'],
+    runId,
+  };
+}
+
 function contextFromPrincipal(
   principal: AuthPrincipal,
   org: string,
@@ -155,6 +175,39 @@ function matchesAllowList(url: string, allowList: ReadonlyArray<string>): boolea
   return allowList.some((prefix) =>
     prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix,
   );
+}
+
+/** The bearer token of the request, or undefined when it carries none. */
+function bearerOf(request: FastifyRequest): string | undefined {
+  const authHeader = request.headers.authorization;
+  return authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : undefined;
+}
+
+/**
+ * A run token stands for the run's agent while the run is running. A token
+ * that does not verify, a run that is gone and a run that is not running get
+ * the same answer. Neither the token nor any part of it is logged.
+ */
+async function resolveRunToken(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  token: string,
+  requestId: string,
+): Promise<RequestContext | null> {
+  const runId = request.server.runTokens?.verify(token) ?? null;
+  const runStore = request.server.runStore;
+  const run = runId && runStore ? await runStore.get(runId) : null;
+  if (run?.status === 'running') {
+    return contextFromPrincipal(agentPrincipal(run.agentId, run.id), 'default', requestId);
+  }
+  request.log.warn({ path: pathOf(request.url), code: 'TOKEN_INVALID' }, 'auth: rejected request');
+  reply.status(401).send({
+    error: {
+      code: 'TOKEN_INVALID',
+      message: 'Run token is invalid, or its run is not running.',
+    },
+  });
+  return null;
 }
 
 function isPublicPath(method: string, url: string): boolean {
@@ -192,6 +245,14 @@ async function resolveContext(
     return null;
   }
 
+  // A run token is the runner acting as an agent: it is resolved here, before
+  // the sign-in-off shortcut, so the agent is the editor in every deployment.
+  // Any other bearer keeps the personal-token path below.
+  const bearer = bearerOf(request);
+  if (bearer?.startsWith(RUN_TOKEN_PREFIX)) {
+    return resolveRunToken(request, reply, bearer, requestId);
+  }
+
   if (!authEnabled) {
     return contextFromPrincipal(buildDevFallbackPrincipal(config), 'default', requestId);
   }
@@ -204,9 +265,7 @@ async function resolveContext(
   // TokenService against the _AccessToken nodes in Neo4j. A valid token
   // produces a principal with provider: 'mcp-token' and capabilities
   // taken from the token's stored scope list.
-  const authHeader = request.headers.authorization;
-  if (authHeader?.startsWith('Bearer ')) {
-    const plaintext = authHeader.slice('Bearer '.length).trim();
+  if (bearer !== undefined) {
     const tokenService = request.server.tokenService;
     if (!tokenService) {
       reply.status(503).send({
@@ -217,7 +276,7 @@ async function resolveContext(
       });
       return null;
     }
-    const validated = await tokenService.validate(plaintext);
+    const validated = await tokenService.validate(bearer);
     if (!validated) {
       // Log every auth rejection at warn level — production dashboards
       // can't distinguish a mis-typed token from a brute-force sweep

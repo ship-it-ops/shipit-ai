@@ -57,6 +57,7 @@ import type {
   AgentStore,
   ApprovalStore,
   RunStore,
+  RunTokens,
   SecretBox,
   TriggerFirer,
   TriggerStore,
@@ -148,6 +149,9 @@ export interface CreateServerOptions {
   triggerStore?: TriggerStore;
   triggerFirer?: TriggerFirer;
   secretBox?: SecretBox | null;
+  // Checks the tokens the runner calls the API with as an agent. Without it
+  // (or without a runStore) a run token is refused like any invalid token.
+  runTokens?: RunTokens | null;
   /** Tells the runner that schedule triggers changed. Best-effort. */
   notifyTriggersChanged?: () => void;
   // Fan-out of the runner's run events to open streams. Optional: without it
@@ -486,6 +490,9 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   }
   if (opts.secretBox) {
     server.decorate('secretBox', opts.secretBox);
+  }
+  if (opts.runTokens) {
+    server.decorate('runTokens', opts.runTokens);
   }
   if (opts.notifyTriggersChanged) {
     server.decorate('notifyTriggersChanged', opts.notifyTriggersChanged);

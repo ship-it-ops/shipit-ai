@@ -1,6 +1,7 @@
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { describe, it, expect } from 'vitest';
+import { parsePlatformKey } from '../platform-key.js';
 import { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from '../secret-box.js';
 
 const KEY = randomBytes(32).toString('base64');
@@ -88,5 +89,31 @@ describe('SecretBox', () => {
     `${KEY}=`,
   ])('has no box for the key %j', (key) => {
     expect(SecretBox.fromBase64Key(key)).toBeNull();
+  });
+});
+
+describe('parsePlatformKey', () => {
+  it('reads 32 bytes of base64, padded or not', () => {
+    const bytes = Buffer.from(KEY, 'base64');
+    expect(parsePlatformKey(KEY)?.equals(bytes)).toBe(true);
+    expect(parsePlatformKey(KEY.replace(/=+$/, ''))?.equals(bytes)).toBe(true);
+    const fb = Buffer.alloc(32, 0xfb);
+    expect(parsePlatformKey(fb.toString('base64'))?.equals(fb)).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    '',
+    'not base64!',
+    randomBytes(31).toString('base64'),
+    randomBytes(33).toString('base64'),
+    // Buffer.from would skip the stray character and still yield 32 bytes.
+    `!${KEY}`,
+    `${KEY}=`,
+    ` ${KEY}`,
+    // 0xfb bytes spell '+' and '/' in base64, '-' and '_' in the URL-safe alphabet.
+    Buffer.alloc(32, 0xfb).toString('base64url'),
+  ])('has no key for %j', (value) => {
+    expect(parsePlatformKey(value)).toBeNull();
   });
 });

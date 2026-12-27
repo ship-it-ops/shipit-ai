@@ -99,6 +99,8 @@ export type {
   WebhookConfig,
 } from './trigger.js';
 export { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from './secret-box.js';
+export { parsePlatformKey } from './platform-key.js';
+export { RUN_TOKEN_PREFIX, RunTokens } from './run-token.js';
 export {
   TriggerNotFoundError,
   TriggerStore,
