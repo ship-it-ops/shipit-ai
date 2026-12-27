@@ -11,12 +11,14 @@
 //   - non-admin supplying ?actor= → 403
 //   - kill-switch disabled → 403 FEATURE_DISABLED
 //   - principal-keyed rate-limit keyGenerator (unit)
+import { randomBytes } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis } from 'ioredis';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config, ResolvedProperty, RequestContext, AuthPrincipal } from '@shipit-ai/shared';
 import { buildCapabilitySet } from '@shipit-ai/shared';
+import { RunTokens, type RunRecord, type RunStore } from '@shipit-ai/agents';
 import { createServer } from '../../server.js';
 import { makeTestConfig, makeTestResolved } from '../test-config.js';
 import { requireCapability } from '../../middleware/require-auth.js';
@@ -382,6 +384,103 @@ describe('manual claims routes — capability gating (auth enabled)', () => {
       headers: { cookie },
     });
     expect(res.statusCode).toBe(200);
+  });
+});
+
+// --- The manual-write budget, counted by the server's own rate limiter once
+//     require-auth has said who is writing.
+describe('manual claims routes — rate limit', () => {
+  const runTokens = RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!;
+  const RUN_ID = '1b4e28ba-2fa1-41d2-883f-0016d3cca427';
+  // A stand-in run store holding one running run of agent a1.
+  const runStore = {
+    get: async (id: string) =>
+      id === RUN_ID ? ({ id, agentId: 'a1', status: 'running' } as RunRecord) : null,
+  } as unknown as RunStore;
+  let server: FastifyInstance;
+  let oidc: ReturnType<typeof buildMockOidcProvider>;
+
+  beforeAll(async () => {
+    process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
+    oidc = buildMockOidcProvider();
+    server = await createServer({
+      config: buildAuthConfig(),
+      redis: new RedisMock() as unknown as Redis,
+      resolved: makeTestResolved(),
+      oidcProvider: oidc,
+      neo4jService: fakeNeo4j,
+      runStore,
+      runTokens,
+    });
+    await server.ready();
+    (server as unknown as { manualEditService: FakeService }).manualEditService = {
+      setManualClaim: async () => ({ property: resolvedProperty('ok'), claimsRev: 1 }),
+      revertManualClaim: async () => ({ property: resolvedProperty('ok'), claimsRev: 1 }),
+    };
+  });
+  afterAll(async () => {
+    await server.close();
+    delete process.env.SHIPIT_SESSION_SECRET;
+  });
+
+  async function signIn(email: string): Promise<Record<string, string>> {
+    oidc.nextUserInfo = { sub: `sub-${email}`, email, displayName: email };
+    await server.inject({ method: 'GET', url: '/api/auth/login/oidc' });
+    const callback = await server.inject({
+      method: 'GET',
+      url: '/api/auth/callback/oidc?code=any&state=oidc-state-stub',
+    });
+    return { cookie: cookieHeader(callback.headers['set-cookie']) };
+  }
+
+  /** The status of each of `count` manual writes, made one after another. */
+  async function writes(count: number, headers: Record<string, string>): Promise<number[]> {
+    const statuses: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const res = await server.inject({
+        method: 'POST',
+        url: '/api/claims/repo%3A1/team/manual',
+        payload: { value: 'Platform' },
+        headers,
+      });
+      statuses.push(res.statusCode);
+    }
+    return statuses;
+  }
+
+  // Each signed-in person has their own budget of 60 manual writes a minute:
+  // one person using theirs up leaves another's untouched.
+  it('counts manual writes per principal', async () => {
+    const alice = await signIn('alice@example.com');
+    const bob = await signIn('bob@example.com');
+    const aliceStatuses = await writes(61, alice);
+    expect(aliceStatuses.slice(0, 60).every((s) => s === 200)).toBe(true);
+    expect(aliceStatuses[60]).toBe(429);
+    expect(await writes(1, bob)).toEqual([200]);
+  });
+
+  // Each manual-write route keeps its own count: using up the budget for
+  // setting a value leaves the budget for reverting one untouched.
+  it('counts each manual-write route on its own', async () => {
+    const dave = await signIn('dave@example.com');
+    const statuses = await writes(61, dave);
+    expect(statuses[60]).toBe(429);
+    const revert = await server.inject({
+      method: 'DELETE',
+      url: '/api/claims/repo%3A1/team/manual',
+      headers: dave,
+    });
+    expect(revert.statusCode).toBe(200);
+  });
+
+  // An agent, like a personal token, has 20 manual writes a minute; a person has 60.
+  it('gives an agent the smaller budget', async () => {
+    const agent = { authorization: `Bearer ${runTokens.mint(RUN_ID)}` };
+    const carol = await signIn('carol@example.com');
+    const agentStatuses = await writes(21, agent);
+    expect(agentStatuses.slice(0, 20).every((s) => s === 200)).toBe(true);
+    expect(agentStatuses[20]).toBe(429);
+    expect((await writes(21, carol)).every((s) => s === 200)).toBe(true);
   });
 });
 

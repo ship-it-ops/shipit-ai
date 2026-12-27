@@ -105,6 +105,10 @@ const MANUAL_WRITE_RATE_LIMIT = {
     max: manualWriteRateMax,
     timeWindow: '1 minute',
     keyGenerator: manualWriteRateKey,
+    // Counted once require-auth (a global preHandler) has set request.ctx: at
+    // the plugin's default onRequest every request would still be the system
+    // context and share one budget.
+    hook: 'preHandler' as const,
   },
 };
 
@@ -143,10 +147,13 @@ const requireManualWriteEnabled = async (
 };
 
 // Every manual-write route shares the same gate ladder: requireAuth (global
-// preHandler) → graph:write capability → kill-switch. The owning service is
-// decorated only when Neo4j is wired (same gate these plugins register behind),
-// so each plugin's 503 guard is defensive.
-const manualWriteGate = [requireCapability('graph:write'), requireManualWriteEnabled];
+// preHandler) → graph:write capability → kill-switch → the manual-write rate
+// limit. The owning service is decorated only when Neo4j is wired (same gate
+// these plugins register behind), so each plugin's 503 guard is defensive.
+// A new list for each route: the rate-limit plugin appends that route's own
+// limiter to the list, and a shared list would hand every route the first
+// route's limiter.
+const manualWriteGate = () => [requireCapability('graph:write'), requireManualWriteEnabled];
 
 const claimsRoutes: FastifyPluginAsync = async (server) => {
   const service = new ClaimService(server.neo4jService, server.schemaService);
@@ -235,7 +242,7 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
     Body: { value: unknown; evidence?: string | null };
   }>(
     '/:entityId/:propertyKey/manual',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireManualEditService(reply);
       if (!svc) return reply;
@@ -266,7 +273,7 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
     Querystring: { actor?: string };
   }>(
     '/:entityId/:propertyKey/manual',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireManualEditService(reply);
       if (!svc) return reply;
@@ -367,7 +374,7 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
     Body: { from?: string; to?: string; type?: string; properties?: Record<string, unknown> };
   }>(
     '/',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireRelationEditService(reply);
       if (!svc) return reply;
@@ -407,7 +414,7 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
     Body: { from?: string; to?: string; type?: string };
   }>(
     '/',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireRelationEditService(reply);
       if (!svc) return reply;
