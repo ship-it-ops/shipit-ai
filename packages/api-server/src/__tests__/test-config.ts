@@ -135,7 +135,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
           tools: true,
         },
       ],
-      runner: { concurrency: 4 },
+      runner: { concurrency: 4, apiUrl: '' },
       limits: {
         maxSteps: 25,
         maxTokens: 400_000,

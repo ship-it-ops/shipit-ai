@@ -13,6 +13,7 @@ import {
   createDb,
   createPool,
   EXPECTED_SCHEMA_VERSION,
+  RunTokens,
   RunQueue,
   RunStore,
   TriggerFirer,
@@ -27,6 +28,7 @@ import { waitForSchema } from './process/prerequisites.js';
 import { RedisRunEvents } from './process/run-events.js';
 import { RunWorker } from './process/run-worker.js';
 import { graphTools } from './tools/graph-tools.js';
+import { graphWriteTools } from './tools/graph-write-tools.js';
 import { RunCompletedSweep } from './triggers/run-completed-sweep.js';
 import { Schedules } from './triggers/schedules.js';
 
@@ -78,10 +80,23 @@ async function main(): Promise<void> {
   });
   const sweep = new RunCompletedSweep({ triggers, runs, firer, log: warn });
 
+  // The write tools call the API as the agent, so they need its address and
+  // the platform key that signs run tokens. Without either, they are left out.
+  const tokens = RunTokens.fromBase64Key(process.env.SHIPIT_AGENT_PLATFORM_KEY);
+  const writeTools =
+    ai.runner.apiUrl && tokens ? graphWriteTools({ apiUrl: ai.runner.apiUrl, tokens }) : [];
+  if (writeTools.length === 0) {
+    const missing = [
+      ...(ai.runner.apiUrl ? [] : ['ai.runner.apiUrl']),
+      ...(tokens ? [] : ['SHIPIT_AGENT_PLATFORM_KEY']),
+    ];
+    warn(`graph write tools are not offered: ${missing.join(' and ')} missing or invalid.`);
+  }
+
   const loop = new AgentLoop({
     runs,
     model: new VertexModelClient({ project: ai.vertex.project, location: ai.vertex.location }),
-    tools: graphTools(neo4j, { rateLimits: config.backend.mcp.rateLimits }),
+    tools: [...graphTools(neo4j, { rateLimits: config.backend.mcp.rateLimits }), ...writeTools],
     models: ai.models,
     ceilings: ai.limits,
     toolResultChars: ai.limits.toolResultChars,

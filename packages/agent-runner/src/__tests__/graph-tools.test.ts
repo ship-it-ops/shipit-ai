@@ -19,6 +19,8 @@ function emptyGraph() {
 
 const LIMITS = { rateLimits: { rowLimit: 100, hopLimit: 6, queryTimeoutMs: 10_000 } };
 
+const CONTEXT = { runId: 'run-1', agentId: 'agent-1', signal: new AbortController().signal };
+
 describe('graphTools', () => {
   it('describes the graph tools an agent may be offered as built-in graph reads', () => {
     const tools = graphTools(emptyGraph(), LIMITS);
@@ -104,7 +106,7 @@ describe('graphTools', () => {
     const stats = graphTools(graph, LIMITS).find((t) => t.descriptor.id === 'graph.graph_stats')!;
     const parsed = stats.parse({});
     if (!parsed.ok) throw new Error(parsed.message);
-    const result = (await stats.execute(parsed.value)) as Record<string, unknown>;
+    const result = (await stats.execute(parsed.value, CONTEXT)) as Record<string, unknown>;
     expect(result).not.toHaveProperty('_meta');
     expect(graph.runCypher).toHaveBeenCalled();
   });
@@ -126,7 +128,7 @@ describe('graphTools', () => {
     );
     const parsed = query.parse({ query: 'MATCH (n) RETURN n' });
     if (!parsed.ok) throw new Error(parsed.message);
-    expect(await query.execute(parsed.value)).toEqual({
+    expect(await query.execute(parsed.value, CONTEXT)).toEqual({
       data: { rows: [{ n: 1 }, { n: 1 }], row_count: 2 },
       truncated: true,
       warnings: ['Results truncated to 2 rows'],
@@ -139,7 +141,7 @@ describe('graphTools', () => {
     )!;
     const parsed = detail.parse({ entity: 'shipit://repository/default/acme/nowhere' });
     if (!parsed.ok) throw new Error(parsed.message);
-    expect(await detail.execute(parsed.value)).toEqual({
+    expect(await detail.execute(parsed.value, CONTEXT)).toEqual({
       error: expect.objectContaining({ code: 'NODE_NOT_FOUND' }),
     });
   });

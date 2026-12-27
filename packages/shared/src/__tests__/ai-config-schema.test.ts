@@ -81,7 +81,7 @@ describe('ai config section', () => {
       vertex: { project: '', location: 'global' },
       models: [],
       defaultModel: '',
-      runner: { concurrency: 4 },
+      runner: { concurrency: 4, apiUrl: '' },
       limits: {
         maxSteps: 25,
         maxTokens: 400_000,

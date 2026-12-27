@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import {
   AgentStore,
   ApprovalStore,
   RunStore,
+  RunTokens,
   hashToolInput,
   type AgentDefinition,
   type RunEvent,
@@ -15,6 +17,8 @@ import {
   type TestDatabase,
 } from '@shipit-ai/agents/testing';
 import { AgentLoop, type AgentLoopOptions } from '../loop/agent-loop.js';
+import type { RunnerTool } from '../tools/runner-tool.js';
+import { graphWriteTools } from '../tools/graph-write-tools.js';
 import { ModelCallError } from '../model/model-client.js';
 import { userMessage } from '../model/messages.js';
 import {
@@ -79,7 +83,7 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       messages: [userMessage(extra.text ?? 'Who owns payments-api?')],
     });
 
-  function loop(model: ScriptedModel, tools: FakeTool[], extra: Partial<AgentLoopOptions> = {}) {
+  function loop(model: ScriptedModel, tools: RunnerTool[], extra: Partial<AgentLoopOptions> = {}) {
     const events: RunEvent[] = [];
     const instance = new AgentLoop({
       runs,
@@ -436,6 +440,61 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
         decision: 'ask',
         status: 'pending',
       });
+    });
+
+    it('pauses a write granted allow when the run must ask first', async () => {
+      // A webhook's run asks before any write; the tool's own grant says allow.
+      const run = await createRun({
+        writePolicy: 'always_ask',
+        definition: definition({
+          grants: { services: {}, tools: { 'graph.set_property': 'allow' } },
+        }),
+      });
+      const sent: string[] = [];
+      const tools = graphWriteTools({
+        apiUrl: 'http://api:3001',
+        tokens: RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!,
+        fetch: (async (url: string) => {
+          sent.push(url);
+          return new Response('{}', { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+      const model = new ScriptedModel([
+        callTools([
+          {
+            callId: 'c1',
+            name: 'graph__set_property',
+            input: { entityId: 'a', propertyKey: 'tier', value: 'gold' },
+          },
+        ]),
+      ]);
+      expect(await loop(model, tools).instance.process(run.id)).toBe('waiting');
+
+      expect(sent).toEqual([]);
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({
+        toolId: 'graph.set_property',
+        policy: 'ask',
+        status: 'pending',
+      });
+      expect(await approvals.forRun(run.id)).toHaveLength(1);
+    });
+
+    it('does not offer graph write tools to an agent whose graph write grant is off', async () => {
+      const run = await createRun({
+        definition: definition({
+          grants: {
+            services: { graph: { read: 'allow', write: 'off', delete: 'off' } },
+            tools: {},
+          },
+        }),
+      });
+      const tools = graphWriteTools({
+        apiUrl: 'http://api:3001',
+        tokens: RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!,
+      });
+      const model = new ScriptedModel([answer('ok')]);
+      await loop(model, [fakeTool('graph.find_owners', 'read'), ...tools]).instance.process(run.id);
+      expect(model.requests[0]!.tools.map((t) => t.name)).toEqual(['graph__find_owners']);
     });
 
     it('cuts a long summary to 300 characters', async () => {

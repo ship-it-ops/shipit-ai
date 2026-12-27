@@ -767,8 +767,11 @@ const aiConfigSchema = z.object({
     .object({
       // Runs one runner works on at once.
       concurrency: z.number().int().positive().default(4),
+      // The api-server's base URL as the runner reaches it. The graph write
+      // tools call the API there; empty leaves them out.
+      apiUrl: z.string().default(''),
     })
-    .default({ concurrency: 4 }),
+    .default({ concurrency: 4, apiUrl: '' }),
   // Instance ceilings. An agent's own limits may be lower, never higher.
   limits: z
     .object({
@@ -1107,7 +1110,7 @@ const baseConfigSchema = z.object({
     vertex: { project: '', location: 'global' },
     models: [],
     defaultModel: '',
-    runner: { concurrency: 4 },
+    runner: { concurrency: 4, apiUrl: '' },
     limits: AI_LIMIT_DEFAULTS,
     triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
     approvals: { ttlHours: 24 },

@@ -33,7 +33,7 @@ import {
   stepLimitNote,
   toolResultMessage,
 } from '../model/messages.js';
-import type { RunnerTool } from '../tools/runner-tool.js';
+import type { RunnerTool, ToolContext } from '../tools/runner-tool.js';
 
 export type ProcessOutcome = 'finished' | 'waiting' | 'not_claimed' | 'lease_lost';
 
@@ -509,7 +509,11 @@ export class AgentLoop implements AgentRuntime {
       };
       const runIt = ({ resolved, tool }: Offered, input: Record<string, unknown>) => {
         (resolved.effect === 'read' ? reads : writes).push(async () => {
-          outputs[i] = await this.execute(holder, baseOf(resolved), tool, input);
+          outputs[i] = await this.execute(holder, baseOf(resolved), tool, input, {
+            runId: run.id,
+            agentId: run.agentId,
+            signal,
+          });
         });
       };
 
@@ -642,11 +646,12 @@ export class AgentLoop implements AgentRuntime {
     base: Omit<StartToolCallInput, 'status'>,
     tool: RunnerTool,
     input: Record<string, unknown>,
+    context: ToolContext,
   ): Promise<unknown> {
     const { runs } = this.opts;
     const row = await runs.startToolCall({ ...base, status: 'executing' }, holder);
     try {
-      const output = await tool.execute(input);
+      const output = await tool.execute(input, context);
       const fitted = this.fit(output);
       await runs.finishToolCall(row.id, {
         status: 'succeeded',
