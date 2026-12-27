@@ -451,6 +451,73 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
     expect(await auditEvents(svcId('s6e'), svcId('s6f'))).toHaveLength(0);
   });
 
+  // --- 6d. agent edges -------------------------------------------------------
+  it('marks a relation the agent added with its source', async () => {
+    await seedService('s6g');
+    await seedService('s6h');
+    const res = await rel.addRelation({
+      from: svcId('s6g'),
+      to: svcId('s6h'),
+      type: REL,
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(res).toEqual({ created: true });
+    const edges = await readEdges(svcId('s6g'), svcId('s6h'), REL);
+    expect(edges).toHaveLength(1);
+    expect(edges[0]._source).toBe('agent:a1');
+    expect(edges[0]._manual_actor).toBe('agent:a1');
+    const events = await auditEvents(svcId('s6g'), svcId('s6h'), 'relation_added');
+    expect(events).toHaveLength(1);
+    expect(events[0].actor).toBe('agent:a1');
+    expect(events[0].run_id).toBe('run-7');
+  });
+
+  it('removes only relations the agent added', async () => {
+    await seedService('s6i');
+    await seedService('s6j');
+    await seedService('s6k');
+    await seedService('s6l');
+    const agent = { actor: 'agent:a1', ownedBy: 'agent:a1', runId: 'run-7' };
+
+    // A person's manual edge and a connector edge are not the agent's.
+    await rel.addRelation({
+      from: svcId('s6i'),
+      to: svcId('s6j'),
+      type: REL,
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await seedConnectorEdge(svcId('s6k'), svcId('s6l'), REL, { weight: 1 });
+    expect(
+      await rel.deleteRelation({ from: svcId('s6i'), to: svcId('s6j'), type: REL, ...agent }),
+    ).toBe(false);
+    expect(
+      await rel.deleteRelation({ from: svcId('s6k'), to: svcId('s6l'), type: REL, ...agent }),
+    ).toBe(false);
+    expect(await countEdges(svcId('s6i'), svcId('s6j'), REL)).toBe(1);
+    expect(await countEdges(svcId('s6k'), svcId('s6l'), REL)).toBe(1);
+    expect(await auditEvents(svcId('s6i'), svcId('s6j'), 'relation_removed')).toHaveLength(0);
+
+    // The agent's own edge is removed, with its run in the audit.
+    await rel.addRelation({
+      from: svcId('s6j'),
+      to: svcId('s6i'),
+      type: REL,
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(
+      await rel.deleteRelation({ from: svcId('s6j'), to: svcId('s6i'), type: REL, ...agent }),
+    ).toBe(true);
+    expect(await countEdges(svcId('s6j'), svcId('s6i'), REL)).toBe(0);
+    const removed = await auditEvents(svcId('s6j'), svcId('s6i'), 'relation_removed');
+    expect(removed).toHaveLength(1);
+    expect(removed[0].run_id).toBe('run-7');
+  });
+
   // --- 7. audit excluded from catalog/graph/stats; the edge IS counted -------
   it('7. relation_added/relation_removed GraphEditEvents are excluded from catalog/graph/stats, while the manual edge IS counted in getGraphStats', async () => {
     await seedService('s7a');

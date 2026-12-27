@@ -276,6 +276,60 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
     expect(await effectiveTier(idFor('s2'))).toBe('3');
   });
 
+  // --- 2b. agent claims ------------------------------------------------------
+  it("writes an agent's claim under its own source and records its run in the audit", async () => {
+    await seed('s2g', [connectorClaim('3')]);
+
+    const res = await manual.setManualClaim({
+      entityId: idFor('s2g'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(res.property.effective_value).toBe('2');
+
+    const { claims } = await readClaims(idFor('s2g'));
+    expect(claims.map((c) => c.source).sort()).toEqual(['agent:a1', 'github']);
+    const events = await graphEditEvents(idFor('s2g'), 'manual_set');
+    expect(events).toHaveLength(1);
+    expect(events[0].actor).toBe('agent:a1');
+    expect(events[0].run_id).toBe('run-7');
+  });
+
+  it("reverts only the agent's own claim", async () => {
+    await seed('s2h', [connectorClaim('3')]);
+    await manual.setManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      value: '1',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await manual.setManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    // A person's claim outranks the agent's.
+    expect(await effectiveTier(idFor('s2h'))).toBe('1');
+
+    await manual.revertManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    const { claims } = await readClaims(idFor('s2h'));
+    expect(claims.map((c) => c.source).sort()).toEqual(['github', 'manual:alice@x']);
+    expect(await effectiveTier(idFor('s2h'))).toBe('1');
+  });
+
   // --- 3. THE BLOCKER: _claims_rev CAS interleave through the api-server path -
   it('3. a manual claim survives a connector resync that read a stale _claims snapshot', async () => {
     // Seed at rev 1 (one connector claim).
