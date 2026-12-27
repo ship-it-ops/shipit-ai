@@ -1,4 +1,5 @@
 import type { ToolDescriptor } from '@shipit-ai/agents';
+import type { z } from 'zod';
 
 export type ParseResult =
   { ok: true; value: Record<string, unknown> } | { ok: false; message: string };
@@ -22,4 +23,21 @@ export interface RunnerTool {
    * itself broke and is recorded as a failed call.
    */
   execute(input: Record<string, unknown>, context: ToolContext): Promise<unknown>;
+}
+
+/**
+ * An input check from a zod schema: the model's input (none counts as `{}`)
+ * parsed, or one line naming each problem. Every tool words its errors this way.
+ */
+export function parseWith(schema: z.ZodType): RunnerTool['parse'] {
+  return (input) => {
+    const result = schema.safeParse(input ?? {});
+    if (result.success) return { ok: true, value: result.data as Record<string, unknown> };
+    return {
+      ok: false,
+      message: result.error.issues
+        .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
+        .join('; '),
+    };
+  };
 }

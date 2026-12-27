@@ -2,7 +2,7 @@
 // no graph write access of its own: each call carries a run token for its run,
 // and the API records the change as the agent's.
 import { GRAPH_WRITE_TOOLS, type RunTokens } from '@shipit-ai/agents';
-import type { RunnerTool, ToolContext } from './runner-tool.js';
+import { parseWith, type RunnerTool, type ToolContext } from './runner-tool.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const NOTHING_TO_REMOVE = 'There was nothing of this agent’s to remove.';
@@ -54,16 +54,7 @@ export function graphWriteTools(opts: GraphWriteToolsOptions): RunnerTool[] {
     const build = REQUESTS[descriptor.id]!;
     return {
       descriptor,
-      parse(input) {
-        const result = schema.safeParse(input ?? {});
-        if (result.success) return { ok: true, value: result.data as Record<string, unknown> };
-        return {
-          ok: false,
-          message: result.error.issues
-            .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
-            .join('; '),
-        };
-      },
+      parse: parseWith(schema),
       async execute(input, context: ToolContext) {
         const request = build(input);
         const headers: Record<string, string> = {
@@ -83,17 +74,30 @@ export function graphWriteTools(opts: GraphWriteToolsOptions): RunnerTool[] {
             method: request.method,
             headers,
             ...(request.body ? { body: JSON.stringify(request.body) } : {}),
+            // The token goes to the configured API address and nowhere else.
+            redirect: 'error',
             signal: AbortSignal.any([context.signal, timer.signal]),
           });
           if (response.status === 204) return { removed: false, message: NOTHING_TO_REMOVE };
           if (!response.ok) throw new Error(await refusal(response));
           return await response.json();
+        } catch (err) {
+          // The loop aborts with a plain string; the model and the audit row
+          // need a sentence, and for a write, to know the change may have landed.
+          if (err instanceof Error) throw err;
+          throw new Error(stopped(err));
         } finally {
           clearTimeout(timeout);
         }
       },
     };
   });
+}
+
+function stopped(reason: unknown): string {
+  const why =
+    reason === 'lease_lost' ? 'the run’s lease was lost' : `the run was ${String(reason)}`;
+  return `The call was stopped (${why}) before the API answered; the change may or may not have been made.`;
 }
 
 /** The API's own message, the rate limiter's, or the status when the body says nothing. */

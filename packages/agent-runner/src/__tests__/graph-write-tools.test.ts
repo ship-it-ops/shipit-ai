@@ -79,6 +79,7 @@ describe('graphWriteTools', () => {
     expect(seen[0]!.url).toBe('http://api:3001/api/claims/svc%2Fpayments%20api/tier/manual');
     const init = seen[0]!.init;
     expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('error');
     const headers = new Headers(init.headers);
     expect(headers.get('authorization')).toBe(`Bearer ${tokens.mint(RUN_ID)}`);
     expect(tokens.verify(headers.get('authorization')!.slice('Bearer '.length))).toBe(RUN_ID);
@@ -204,7 +205,10 @@ describe('graphWriteTools', () => {
     expect(((await result) as Error).message).toBe('The API did not answer within 15 seconds.');
   });
 
-  it('stops when the run is cancelled', async () => {
+  it.each([
+    ['cancelled', 'cancelled'],
+    ['lease_lost', 'lease was lost'],
+  ])('stops with a message when the run is %s', async (reason, named) => {
     const hang = ((_url: string, init?: RequestInit) =>
       new Promise((_resolve, reject) => {
         init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason));
@@ -215,8 +219,12 @@ describe('graphWriteTools', () => {
       'graph.add_relation',
       { from: 'a', to: 'b', type: 'T' },
       context(control.signal),
-    ).catch((e: Error) => e);
-    control.abort(new Error('cancelled'));
-    expect(((await result) as Error).message).toBeTruthy();
+    ).catch((e: unknown) => e);
+    // The loop aborts with a plain string, not an Error.
+    control.abort(reason);
+    const err = await result;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain(named);
+    expect((err as Error).message).toContain('may or may not have been made');
   });
 });
