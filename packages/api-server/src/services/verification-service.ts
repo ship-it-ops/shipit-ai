@@ -28,6 +28,15 @@ function isOverrideClaim(claim: PropertyClaim): boolean {
 }
 
 /**
+ * The review queue is for people to check connector drift against a person's
+ * attestation. An agent's claim is neither the attestation being checked nor a
+ * contradicting claim, so a property's claims are read without it.
+ */
+function withoutAgentClaims(claims: PropertyClaim[]): PropertyClaim[] {
+  return claims.filter((c) => sourceKey(c.source) !== 'agent');
+}
+
+/**
  * Stable dedup key for a contradicted GraphEditEvent. JSON.stringify of the
  * tuple so the segments stay delimited — a bare concatenation
  * (`${entityId}${propertyKey}${newValue}`) collides on boundary shifts
@@ -168,7 +177,7 @@ export class VerificationService {
        WITH n, apoc.convert.fromJsonList(n._claims) AS claims
        WHERE any(vc IN claims WHERE split(vc.source, ':')[0] IN ['verified','manual'] AND
          any(c IN claims WHERE
-           NOT split(c.source, ':')[0] IN ['verified','manual']
+           NOT split(c.source, ':')[0] IN ['verified','manual','agent']
            AND c.property_key = vc.property_key
            AND apoc.convert.toJson(c.value) <> apoc.convert.toJson(coalesce(vc.verified_value, vc.value))
            AND c.ingested_at > coalesce(vc.verified_at, vc.ingested_at)))
@@ -183,7 +192,7 @@ export class VerificationService {
       const labels = rec.get('labels') as string[];
       const claims = parseClaims(node.properties._claims);
       const byKey = new Map<string, PropertyClaim[]>();
-      for (const c of claims) {
+      for (const c of withoutAgentClaims(claims)) {
         const arr = byKey.get(c.property_key) ?? [];
         arr.push(c);
         byKey.set(c.property_key, arr);
@@ -297,7 +306,7 @@ export class VerificationService {
     return this.neo4j.runInWriteTransaction(async (tx) => {
       const loaded = await loadClaimsLocked(tx, entityId);
       if (!loaded) throw new Error(`Entity ${entityId} not found`);
-      const group = loaded.claims.filter((c) => c.property_key === propertyKey);
+      const group = withoutAgentClaims(loaded.claims).filter((c) => c.property_key === propertyKey);
       // Adjudicate the SAME override the read-path resolves as effective: the
       // shared deterministic resolver (verified outranks manual, then freshest,
       // then source). The review queue surfaces this exact claim.

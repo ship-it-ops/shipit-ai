@@ -285,7 +285,7 @@ describe('ManualEditService', () => {
   });
 
   it('writes an agent’s claim under its own source and records its run in the audit', async () => {
-    fake.seed(ID, 'Repository', [claim({})]);
+    fake.seed(ID, 'Repository', [claim({ ingested_at: '2026-01-01T00:00:00.000Z' })]);
     const res = await service.setManualClaim({
       entityId: ID,
       propertyKey: 'name',
@@ -299,9 +299,48 @@ describe('ManualEditService', () => {
     expect(agentClaim!.value).toBe('agent-name');
     expect(storedClaims().some((c) => c.source.startsWith('manual:'))).toBe(false);
     expect(res.property.effective_value).toBe('agent-name');
+    // An agent's claim is stored at the agent source's own confidence, below a person's.
+    expect(agentClaim!.confidence).toBe(getSourceReliability('agent').reliability);
+    expect(agentClaim!.confidence).toBeLessThan(MANUAL_RELIABILITY);
     const ev = fake.events.find((e) => e.kind === 'manual_set')!;
     expect(ev.actor).toBe('agent:a1');
     expect(ev.runId).toBe('run-7');
+  });
+
+  it('keeps a person’s older claim ahead of a newer agent claim on a highest-confidence property', async () => {
+    const schema = {
+      getSchema: () => ({
+        node_types: {
+          Repository: { properties: { name: { resolution_strategy: 'HIGHEST_CONFIDENCE' } } },
+        },
+      }),
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    claims = new ClaimService(fake as any, schema as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    service = new ManualEditService(fake as any, claims as any, schema as any);
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    // The agent's claim must be strictly newer than the person's.
+    await new Promise((r) => setTimeout(r, 5));
+    const res = await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(res.property.effective_value).toBe('person');
+    expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.confidence).toBe(
+      MANUAL_RELIABILITY,
+    );
   });
 
   it('reverts only the agent’s own claim', async () => {

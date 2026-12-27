@@ -19,8 +19,6 @@ import { getSourceReliability } from '@shipit-ai/shared';
 import type { Neo4jService } from './neo4j-service.js';
 import type { SchemaService } from './schema-service.js';
 
-const MANUAL_RELIABILITY = getSourceReliability('manual').reliability;
-
 /**
  * Sanitize a relationship type for safe interpolation into Cypher (the only
  * place a `:TYPE` is not bindable as a parameter). Mirrors core-writer's
@@ -246,7 +244,15 @@ export class RelationEditService {
                        r += $properties
          RETURN r._manual_actor IS NOT NULL AS isManual,
                 (r._ingested_at = $now AND r._manual_actor = $actor) AS justCreated`,
-        { from, to, source, actor, confidence: MANUAL_RELIABILITY, now, properties },
+        {
+          from,
+          to,
+          source,
+          actor,
+          confidence: getSourceReliability(source).reliability,
+          now,
+          properties,
+        },
       );
 
       const record = result.records[0];

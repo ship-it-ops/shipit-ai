@@ -255,6 +255,7 @@ describe('RelationEditService.addRelation', () => {
     const edge = fake.edges.find((e) => e.type === 'OWNS')!;
     expect(edge.props._source).toBe('agent:a1');
     expect(edge.props._manual_actor).toBe('agent:a1');
+    expect(edge.props._confidence).toBe(getSourceReliability('agent').reliability);
     const ev = fake.events.find((e) => e.kind === 'relation_added')!;
     expect(ev).toMatchObject({ actor: 'agent:a1', runId: 'run-7' });
   });

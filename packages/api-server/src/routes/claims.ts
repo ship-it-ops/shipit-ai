@@ -178,6 +178,12 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { entityId: string; propertyKey: string; action: 'accept' | 'reject' };
   }>('/review/resolve', { config: WRITE_RATE_LIMIT }, async (request, reply) => {
+    // Review decisions are a person's, like verification.
+    if (request.ctx.user.provider === 'agent') {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Review decisions are made by a person.' },
+      });
+    }
     const { entityId, propertyKey, action } = request.body;
     if (action !== 'accept' && action !== 'reject') {
       return reply.status(400).send({

@@ -266,6 +266,55 @@ describe('VerificationService', () => {
   });
 });
 
+describe('VerificationService and agent claims', () => {
+  const ID = 'shipit://repository/default/org/api';
+  let fake: FakeNeo4j;
+  let verification: VerificationService;
+  const later = () => new Date(Date.now() + 1000).toISOString();
+
+  beforeEach(() => {
+    fake = new FakeNeo4j();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    verification = new VerificationService(fake as any);
+  });
+
+  it('does not list an agent’s edit as drift against a person’s claim', async () => {
+    fake.seed(ID, 'Repository', [
+      claim({ source: 'manual:alice@x', source_id: 'manual://x#name', value: 'person' }),
+      claim({
+        source: 'agent:a1',
+        source_id: 'agent://x#name',
+        value: 'agent',
+        ingested_at: later(),
+      }),
+    ]);
+    expect(await verification.listReviewQueue()).toHaveLength(0);
+    expect(fake.graphEditEvents.filter((e) => e.kind === 'contradicted')).toHaveLength(0);
+    expect(fake.graphEditEvents).toHaveLength(0);
+  });
+
+  it('does not treat an agent’s claim as a person’s attestation', async () => {
+    fake.seed(ID, 'Repository', [
+      claim({ value: 'api' }),
+      claim({
+        source: 'agent:a1',
+        source_id: 'agent://x#name',
+        value: 'agent',
+        ingested_at: new Date(Date.now() - 5000).toISOString(),
+      }),
+      claim({ value: 'api-service', source_id: 'github://org/api2', ingested_at: later() }),
+    ]);
+    expect(await verification.listReviewQueue()).toHaveLength(0);
+    await expect(verification.resolveReview(ID, 'name', 'accept', 'bob@x')).rejects.toThrow(
+      /No human override/,
+    );
+    const stored = fake.nodes.get(ID)!.properties._claims as PropertyClaim[];
+    const agent = stored.find((c) => c.source === 'agent:a1')!;
+    expect(agent.verified_value).toBeUndefined();
+    expect(agent.verified_at).toBeUndefined();
+  });
+});
+
 describe('contradictionKey dedup (no boundary-shift collision)', () => {
   let fake: FakeNeo4j;
   let verification: VerificationService;

@@ -518,6 +518,29 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
     expect(after2).toHaveLength(1);
   });
 
+  it("does not list an agent's edit as drift against a person's claim", async () => {
+    await seed('s7g', [connectorClaim('3')]);
+    await manual.setManualClaim({
+      entityId: idFor('s7g'),
+      propertyKey: PROP,
+      value: '1',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await manual.setManualClaim({
+      entityId: idFor('s7g'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+
+    const queue = await verification.listReviewQueue(500);
+    expect(queue.some((r) => r.entityId === idFor('s7g'))).toBe(false);
+    expect(await graphEditEvents(idFor('s7g'), 'contradicted')).toHaveLength(0);
+  });
+
   // --- 8. reconciliation merge migration -------------------------------------
   it('8. merging a node holding a manual override onto a survivor migrates the override and re-points the EDITS edge', async () => {
     // Loser holds the manual override; survivor is the tier-1 record so pickSurvivor

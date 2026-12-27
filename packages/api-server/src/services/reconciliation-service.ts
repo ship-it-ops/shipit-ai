@@ -376,11 +376,11 @@ export class ReconciliationService {
    * each node's write lock), so a concurrent connector resync serializes behind
    * this merge rather than racing it.
    *
-   * ONLY human attestations migrate: connector claims (github/datadog/…) are
+   * ONLY override claims migrate (a person's `manual:`/`verified:` and an agent's `agent:`): connector claims (github/datadog/…) are
    * re-derived on the next resync of the survivor and would just be stale noise.
    * `verified:*` migrates alongside `manual:*` — both are irreplaceable human input
    * resolved by the same MANUAL_OVERRIDE_FIRST winner, so dropping verified would
-   * be the same durability bug one rung up.
+   * be the same durability bug one rung up. An agent's claim is carried the same way.
    *
    * Merge is by the codebase's claim identity `(source, source_id, property_key)`
    * (mirrors ClaimResolver.mergeClaims): a loser claim whose triple already exists
@@ -405,7 +405,7 @@ export class ReconciliationService {
 
     const merged = mergeClaimsByIdentity(survivorLocked.claims, overrideClaims);
     // Only write when migration actually added a claim — avoids a needless rev bump
-    // and `_claims` rewrite when the survivor already holds every human claim.
+    // and `_claims` rewrite when the survivor already holds every override claim.
     if (merged.length === survivorLocked.claims.length) return [];
     await writeClaims(tx, survivor, merged);
     // mergeClaimsByIdentity keeps the survivor's claims first then appends the new

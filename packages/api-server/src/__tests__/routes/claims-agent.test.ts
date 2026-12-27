@@ -26,8 +26,8 @@ function principal(over: Partial<AuthPrincipal>): AuthPrincipal {
 
 const AGENT = principal({
   id: 'agent:a1',
-  email: 'agent:a1',
-  displayName: 'Agent a1',
+  email: '',
+  displayName: 'agent:a1',
   provider: 'agent',
   runId: 'run-7',
 });
@@ -95,6 +95,17 @@ describe('routes with an agent principal', () => {
       method: 'POST',
       url: '/api/claims/repo%3A1/team/verify',
       payload: { value: 'Platform' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+  });
+
+  it('keeps review decisions to people', async () => {
+    await build(AGENT);
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/claims/review/resolve',
+      payload: { entityId: 'repo:1', propertyKey: 'team', action: 'accept' },
     });
     expect(res.statusCode).toBe(403);
     expect(res.json().error.code).toBe('FORBIDDEN');

@@ -29,8 +29,6 @@ import { pickByStrategy, strategyFor } from './claim-service.js';
 import type { SchemaService } from './schema-service.js';
 import { loadClaimsLocked, writeClaims } from './claim-write-helpers.js';
 
-const MANUAL_RELIABILITY = getSourceReliability('manual').reliability;
-
 /**
  * A graph-edit audit event kind.
  * - `manual_set` / `manual_revert`: a human property override or its removal.
@@ -145,7 +143,8 @@ export class ManualEditService {
         source,
         source_id: `manual://${entityId}#${propertyKey}`,
         ingested_at: now,
-        confidence: MANUAL_RELIABILITY,
+        // The source's own registry confidence: a person's claim 0.95, an agent's 0.9.
+        confidence: getSourceReliability(source).reliability,
         evidence,
       };
 
