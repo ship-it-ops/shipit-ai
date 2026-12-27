@@ -335,6 +335,88 @@ async function insertMessages(
 }
 
 /**
+ * The write behind RunStore.startToolCall, on the caller's client, so that
+ * ApprovalStore.open can record a call and its approval in one transaction.
+ * The rules are startToolCall's.
+ */
+export async function insertToolCall(
+  client: SqlClient,
+  input: StartToolCallInput,
+  owner?: string,
+): Promise<ToolCallRecord> {
+  const { rows } = await client.query<ToolCallRow>(
+    `INSERT INTO tool_calls (id, run_id, call_id, message_seq, tool_id, service, effect, policy,
+                             decision, status, input, error, input_hash, started_at, finished_at)
+     SELECT $1::uuid, $2::uuid, $3::text, $4::integer, $5::text, $6::text, $7::text, $8::text,
+            $9::text, $10::text, $11::jsonb, $12::jsonb, $14::text, now(),
+            CASE WHEN $10::text IN ('pending', 'executing') THEN NULL ELSE now() END
+      WHERE $13::text IS NULL
+         OR EXISTS (SELECT 1 FROM runs WHERE id = $2::uuid AND lease_owner = $13::text)
+     ON CONFLICT (run_id, call_id) DO UPDATE
+        SET status = EXCLUDED.status, started_at = now(), finished_at = EXCLUDED.finished_at,
+            error = EXCLUDED.error
+      WHERE tool_calls.status = 'pending'
+         OR (tool_calls.status = 'executing' AND tool_calls.effect = 'read')
+     RETURNING *`,
+    [
+      randomUUID(),
+      input.runId,
+      input.callId,
+      input.messageSeq,
+      input.toolId,
+      input.service,
+      input.effect,
+      input.policy,
+      input.decision,
+      input.status,
+      json(input.input),
+      input.error === undefined ? null : json(input.error),
+      owner ?? null,
+      input.inputHash ?? null,
+    ],
+  );
+  if (!rows[0]) throw new RunLeaseLostError(input.runId);
+  return toToolCall(rows[0]);
+}
+
+/** What the model is told about a call whose approval expired. */
+export const APPROVAL_EXPIRED_ERROR = {
+  code: 'APPROVAL_EXPIRED',
+  message: 'No one decided on this call in time.',
+} as const;
+
+/**
+ * Expires the still-pending approvals of `runIds` (with `overdueOnly`, only
+ * those past `expires_at`) and finishes their calls `expired`. Returns the
+ * ids of the runs that had one.
+ *
+ * The caller holds the row locks of those runs. Every writer of approvals
+ * takes the run first and its approvals second; the opposite order would
+ * deadlock against it.
+ */
+export async function expirePendingApprovals(
+  client: SqlClient,
+  runIds: string[],
+  overdueOnly: boolean,
+): Promise<string[]> {
+  if (runIds.length === 0) return [];
+  const { rows } = await client.query<{ run_id: string }>(
+    `WITH expired AS (
+       UPDATE approvals SET status = 'expired', decided_at = now()
+        WHERE run_id = ANY($1::uuid[]) AND status = 'pending'
+          AND (NOT $2::boolean OR expires_at <= now())
+        RETURNING run_id, tool_call_id
+     ), finished AS (
+       UPDATE tool_calls SET status = 'expired', error = $3::jsonb, finished_at = now()
+        WHERE id IN (SELECT tool_call_id FROM expired) AND status = 'pending'
+     )
+     SELECT DISTINCT run_id FROM expired`,
+    [runIds, overdueOnly, json(APPROVAL_EXPIRED_ERROR)],
+  );
+  return rows.map((r) => r.run_id).sort();
+}
+
+/**
  * Postgres-backed store for agent runs. The runner is the only writer of a
  * running run: it claims the run with a lease, renews the lease while it works,
  * and gives it up when the run parks or ends. The API creates runs, adds chat
@@ -650,6 +732,59 @@ export class RunStore {
     return null;
   }
 
+  /**
+   * Parks a run until its approvals are decided, or cancels it if a cancel
+   * arrived meanwhile. Same contract as waitForInput. A cancelled run's
+   * approvals still pending expire with it: nothing would run their calls.
+   *
+   * A decision can land after the loop opened its approvals and before it
+   * parks; it does not resume a run that is still running. So when none of
+   * the run's approvals is pending any more, the run is not parked: it is
+   * returned unchanged, still running and still held, and the caller settles
+   * the step again.
+   */
+  async waitForApproval(id: string, owner?: string): Promise<RunRecord | null> {
+    const parked = await this.db.tx(async (client) => {
+      const current = await client.query<RunRow>(
+        `SELECT * FROM runs
+          WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
+          FOR UPDATE`,
+        [id, owner ?? null],
+      );
+      const row = current.rows[0];
+      if (!row) return null;
+      if (row.cancel_requested) {
+        const { rows } = await client.query<RunRow>(
+          `UPDATE runs
+              SET status = 'cancelled', finished_at = now(), updated_at = now(),
+                  lease_owner = NULL, lease_expires_at = NULL
+            WHERE id = $1
+            RETURNING *`,
+          [id],
+        );
+        await expirePendingApprovals(client, [id], false);
+        return toRun(rows[0]!);
+      }
+      const pending = await client.query(
+        `SELECT 1 FROM approvals WHERE run_id = $1 AND status = 'pending' LIMIT 1`,
+        [id],
+      );
+      if (pending.rows.length === 0) return toRun(row);
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = 'waiting_approval', updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1
+          RETURNING *`,
+        [id],
+      );
+      return toRun(rows[0]!);
+    });
+    if (parked) return parked;
+    await this.throwIfHeldByOther(id, owner);
+    return null;
+  }
+
   // A conditional write by `owner` matched nothing: if the run is still live
   // and someone else holds it, say so rather than reporting a quiet no-op.
   private async throwIfHeldByOther(id: string, owner: string | undefined): Promise<void> {
@@ -690,22 +825,31 @@ export class RunStore {
   /**
    * Asks a run to stop. A run no worker holds (queued, or parked waiting) is
    * cancelled at once; a running run is flagged and its worker stops at the next
-   * check. A finished run is returned unchanged. Null when the run does not exist.
+   * check. Either way its approvals still pending expire: nothing will run
+   * their calls. A finished run is returned unchanged. Null when the run does
+   * not exist.
    */
   async requestCancel(id: string): Promise<RunRecord | null> {
     if (!UUID.test(id)) return null;
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET cancel_requested = true,
-              status = CASE WHEN status IN ${PARKED} THEN 'cancelled' ELSE status END,
-              finished_at = CASE WHEN status IN ${PARKED} THEN now() ELSE finished_at END,
-              updated_at = now()
-        WHERE id = $1 AND status IN ${LIVE}
-        RETURNING *`,
-      [id],
-    );
-    if (rows[0]) return toRun(rows[0]);
-    return this.get(id);
+    return this.db.tx(async (client) => {
+      // The run first, then its approvals: the order every writer of approvals takes.
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET cancel_requested = true,
+                status = CASE WHEN status IN ${PARKED} THEN 'cancelled' ELSE status END,
+                finished_at = CASE WHEN status IN ${PARKED} THEN now() ELSE finished_at END,
+                updated_at = now()
+          WHERE id = $1 AND status IN ${LIVE}
+          RETURNING *`,
+        [id],
+      );
+      if (!rows[0]) {
+        const current = await client.query<RunRow>('SELECT * FROM runs WHERE id = $1', [id]);
+        return current.rows[0] ? toRun(current.rows[0]) : null;
+      }
+      await expirePendingApprovals(client, [id], false);
+      return toRun(rows[0]);
+    });
   }
 
   /**
@@ -723,39 +867,7 @@ export class RunStore {
    * expect when another worker is settling the same step.
    */
   async startToolCall(input: StartToolCallInput, owner?: string): Promise<ToolCallRecord> {
-    const { rows } = await this.db.query<ToolCallRow>(
-      `INSERT INTO tool_calls (id, run_id, call_id, message_seq, tool_id, service, effect, policy,
-                               decision, status, input, error, input_hash, started_at, finished_at)
-       SELECT $1::uuid, $2::uuid, $3::text, $4::integer, $5::text, $6::text, $7::text, $8::text,
-              $9::text, $10::text, $11::jsonb, $12::jsonb, $14::text, now(),
-              CASE WHEN $10::text IN ('pending', 'executing') THEN NULL ELSE now() END
-        WHERE $13::text IS NULL
-           OR EXISTS (SELECT 1 FROM runs WHERE id = $2::uuid AND lease_owner = $13::text)
-       ON CONFLICT (run_id, call_id) DO UPDATE
-          SET status = EXCLUDED.status, started_at = now(), finished_at = EXCLUDED.finished_at,
-              error = EXCLUDED.error
-        WHERE tool_calls.status = 'pending'
-           OR (tool_calls.status = 'executing' AND tool_calls.effect = 'read')
-       RETURNING *`,
-      [
-        randomUUID(),
-        input.runId,
-        input.callId,
-        input.messageSeq,
-        input.toolId,
-        input.service,
-        input.effect,
-        input.policy,
-        input.decision,
-        input.status,
-        json(input.input),
-        input.error === undefined ? null : json(input.error),
-        owner ?? null,
-        input.inputHash ?? null,
-      ],
-    );
-    if (!rows[0]) throw new RunLeaseLostError(input.runId);
-    return toToolCall(rows[0]);
+    return insertToolCall(this.db, input, owner);
   }
 
   /**
