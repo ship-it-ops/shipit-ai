@@ -201,7 +201,7 @@ describe('graphWriteTools', () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(2);
-    expect((await result) as Error).toBeInstanceOf(Error);
+    expect(((await result) as Error).message).toBe('The API did not answer within 15 seconds.');
   });
 
   it('stops when the run is cancelled', async () => {

@@ -116,6 +116,13 @@ describe('ai config section', () => {
     expect(parse({ limits: { toolResultChars: 0 } }).success).toBe(false);
   });
 
+  it('leaves the runner’s API address empty unless it is given', () => {
+    const result = parse({ runner: {} });
+    expect(result.success && result.data.ai.runner).toEqual({ concurrency: 4, apiUrl: '' });
+    const given = parse({ runner: { apiUrl: 'http://api:3001' } });
+    expect(given.success && given.data.ai.runner.apiUrl).toBe('http://api:3001');
+  });
+
   it('defaults a model to tool-capable', () => {
     const result = parse({ models: [model('claude-opus')], defaultModel: 'claude-opus' });
     expect(result.success).toBe(true);
