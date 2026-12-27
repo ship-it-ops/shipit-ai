@@ -181,7 +181,7 @@ export class AgentLoop implements AgentRuntime {
     // questions, since each step resends the transcript. The daily cap still
     // bounds what a conversation spends.
     const chat = run.mode === 'chat';
-    const clockStart = chat ? this.now() : new Date(run.startedAt ?? Date.now());
+    const clockStart = chat ? this.now() : await this.taskClockStart(run);
     const base = chat ? { steps: run.steps, tokens: run.inputTokens + run.outputTokens } : null;
     const used = (r: RunRecord): Usage => ({
       steps: r.steps - (base?.steps ?? 0),
@@ -289,6 +289,20 @@ export class AgentLoop implements AgentRuntime {
         await runs.addWarning(run.id, "The answer was cut off at the model's output limit.");
       }
     }
+  }
+
+  /**
+   * When a task run's time limit counts from: its start, or the last time one
+   * of its approvals was decided or expired, whichever is later. Time spent
+   * waiting for a person does not count, and a crash or a second delivery of
+   * the run does not restart the clock.
+   */
+  private async taskClockStart(run: RunRecord): Promise<Date> {
+    let start = new Date(run.startedAt ?? Date.now()).getTime();
+    for (const approval of await this.opts.approvals.forRun(run.id)) {
+      if (approval.decidedAt) start = Math.max(start, Date.parse(approval.decidedAt));
+    }
+    return new Date(start);
   }
 
   /** The tools this run may offer, with a warning for each grant it cannot honour. */

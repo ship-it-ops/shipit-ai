@@ -636,6 +636,69 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       });
     });
 
+    describe('time limit', () => {
+      const MINUTE_LIMIT = definition({
+        limits: { maxSteps: 10, maxTokens: 100_000, timeoutSeconds: 60, dailyTokens: 1_000_000 },
+        grants: ASK_READS.grants,
+      });
+
+      // Asks on the run's first step, then has a person approve `minutesLater`
+      // minutes on: the runner's clock and the decision both move on that far.
+      async function approvedLater(minutesLater: number) {
+        const run = await createRun({ definition: MINUTE_LIMIT });
+        const owners = fakeTool('graph.find_owners', 'read');
+        const model = new ScriptedModel([
+          callTools([{ callId: 'c1', name: 'graph__find_owners', input: { q: 'payments-api' } }]),
+          answer('team-payments'),
+        ]);
+        expect(await loop(model, [owners]).instance.process(run.id)).toBe('waiting');
+        const [approval] = await approvals.forRun(run.id);
+        await approvals.decide(approval!.id, approve);
+        await database.db.query(
+          `UPDATE approvals SET decided_at = decided_at + make_interval(mins => $2) WHERE id = $1`,
+          [approval!.id, minutesLater],
+        );
+        return { run, owners, model };
+      }
+
+      it('does not count the wait for a person against the time limit', async () => {
+        const { run, owners, model } = await approvedLater(2);
+        // Two minutes after the run started: twice its limit, all of it waiting.
+        const later = () => new Date(Date.now() + 120_000);
+        expect(await loop(model, [owners], { now: later }).instance.process(run.id)).toBe(
+          'finished',
+        );
+
+        expect(owners.calls).toEqual([{ q: 'payments-api' }]);
+        expect(model.requests).toHaveLength(2);
+        expect(model.requests[1]!.messages.at(-1)).toMatchObject({
+          role: 'tool',
+          content: [expect.objectContaining({ toolCallId: 'c1' })],
+        });
+        expect(await reload(run.id)).toMatchObject({
+          status: 'succeeded',
+          output: { text: 'team-payments' },
+        });
+      });
+
+      // The clock restarts at the decision, not at each resume: a run that is
+      // picked up again later still has only what was left.
+      it('counts the time after the decision', async () => {
+        const { run, owners, model } = await approvedLater(2);
+        // A minute and a second after the decision.
+        const later = () => new Date(Date.now() + 181_000);
+        expect(await loop(model, [owners], { now: later }).instance.process(run.id)).toBe(
+          'finished',
+        );
+
+        expect(model.requests).toHaveLength(1);
+        expect(await reload(run.id)).toMatchObject({
+          status: 'failed',
+          error: { code: 'TIMEOUT' },
+        });
+      });
+    });
+
     it('cancels instead of parking when a cancel arrived meanwhile', async () => {
       const run = await createRun({ definition: ASK_READS });
       const owners = fakeTool('graph.find_owners', 'read');
