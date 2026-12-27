@@ -19,4 +19,8 @@ describe('hashToolInput', () => {
     expect(hashToolInput({ a: 1 })).toMatch(/^[0-9a-f]{64}$/);
     expect(hashToolInput(null)).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  it('keeps every own key, whatever its name', () => {
+    expect(hashToolInput(JSON.parse('{"__proto__": {"a": 1}}'))).not.toBe(hashToolInput({}));
+  });
 });

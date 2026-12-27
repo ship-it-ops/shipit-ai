@@ -390,6 +390,26 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     expect(pending.startedAt).not.toBeNull();
   });
 
+  it('keeps the first input hash when a pending call is started again', async () => {
+    const run = await make();
+    const call = {
+      runId: run.id,
+      callId: 'call_r',
+      messageSeq: 1,
+      toolId: 'gh.comment',
+      service: 'gh',
+      effect: 'write' as const,
+      policy: 'ask' as const,
+      decision: 'ask' as const,
+      status: 'pending' as const,
+      input: { body: 'hi' },
+    };
+    const first = await runs.startToolCall({ ...call, inputHash: 'a'.repeat(64) });
+    const again = await runs.startToolCall({ ...call, inputHash: 'b'.repeat(64) });
+    expect(again.id).toBe(first.id);
+    expect(again.inputHash).toBe('a'.repeat(64));
+  });
+
   it('stores the input hash of a call', async () => {
     const run = await make();
     const base = {
