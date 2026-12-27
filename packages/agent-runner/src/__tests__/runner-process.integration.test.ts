@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
 import {
   AgentStore,
+  ApprovalStore,
   RUN_EVENTS_CHANNEL,
   RUNNER_HEARTBEAT_KEY,
   RunQueue,
@@ -42,6 +43,7 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, m
 describe.skipIf(!DATABASE_TEST_URL || !REDIS_URL)('runner process — Redis and Postgres', () => {
   let database: TestDatabase;
   let runs: RunStore;
+  let approvals: ApprovalStore;
   let agentId: string;
   let redis: Redis;
   let subscriber: Redis;
@@ -52,6 +54,7 @@ describe.skipIf(!DATABASE_TEST_URL || !REDIS_URL)('runner process — Redis and 
   beforeAll(async () => {
     database = await createMigratedTestDatabase();
     runs = new RunStore(database.db);
+    approvals = new ApprovalStore(database.db);
     agentId = (
       await new AgentStore(database.db).create({
         slug: 'owners',
@@ -101,6 +104,8 @@ describe.skipIf(!DATABASE_TEST_URL || !REDIS_URL)('runner process — Redis and 
       models: [MODEL],
       ceilings: CEILINGS,
       toolResultChars: 50_000,
+      approvals,
+      approvalTtlHours: 24,
       owner: 'worker-test',
       publish: (e) => events.publish(e),
     });
@@ -113,6 +118,7 @@ describe.skipIf(!DATABASE_TEST_URL || !REDIS_URL)('runner process — Redis and 
     });
     const housekeeping = new Housekeeping({
       runs,
+      approvals,
       redis,
       queue,
       publish: (e) => events.publish(e),

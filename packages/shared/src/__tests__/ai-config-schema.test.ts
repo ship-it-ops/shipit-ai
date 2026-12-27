@@ -57,6 +57,20 @@ describe('ai config section', () => {
     }
   });
 
+  it('defaults ai.approvals.ttlHours to 24 and refuses zero', () => {
+    for (const ai of [undefined, {}, { approvals: {} }]) {
+      const result = parse(ai);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.ai.approvals).toEqual({ ttlHours: 24 });
+    }
+    expect(parse({ approvals: { ttlHours: 0 } }).success).toBe(false);
+    // Postgres takes the hours as an integer.
+    expect(parse({ approvals: { ttlHours: 1.5 } }).success).toBe(false);
+    const custom = parse({ approvals: { ttlHours: 72 } });
+    expect(custom.success && custom.data.ai.approvals.ttlHours).toBe(72);
+  });
+
   it('defaults to enabled, with no database, no models and the standard ceilings', () => {
     const result = parse();
     expect(result.success).toBe(true);
@@ -77,6 +91,7 @@ describe('ai config section', () => {
         chatIdleMinutes: 60,
       },
       triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
+      approvals: { ttlHours: 24 },
     });
   });
 

@@ -792,6 +792,14 @@ const aiConfigSchema = z.object({
       maxChainDepth: z.number().int().positive().default(10),
     })
     .default({ maxRunsPerHour: 60, maxChainDepth: 10 }),
+  // Tool calls a person must approve before they run.
+  approvals: z
+    .object({
+      // An approval nobody decides in this many hours expires, and the model
+      // is told so. Postgres takes it as an integer number of hours.
+      ttlHours: z.number().int().positive().default(24),
+    })
+    .default({ ttlHours: 24 }),
 });
 export type AiConfig = z.infer<typeof aiConfigSchema>;
 export type AiModelConfig = z.infer<typeof aiModelSchema>;
@@ -1102,6 +1110,7 @@ const baseConfigSchema = z.object({
     runner: { concurrency: 4 },
     limits: AI_LIMIT_DEFAULTS,
     triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
+    approvals: { ttlHours: 24 },
   }),
   knowledge: knowledgeConfigSchema.default({
     enabled: true,

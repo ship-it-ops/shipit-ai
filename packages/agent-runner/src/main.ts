@@ -9,6 +9,7 @@
 import { hostname } from 'node:os';
 import { Redis } from 'ioredis';
 import {
+  ApprovalStore,
   createDb,
   createPool,
   EXPECTED_SCHEMA_VERSION,
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
   redis.on('error', (err: Error) => console.warn(`Agent runner Redis error: ${err.message}`));
   const events = new RedisRunEvents(redis);
   const runs = new RunStore(db);
+  const approvals = new ApprovalStore(db);
   const neo4j = createNeo4jClient(
     config.backend.neo4j.uri,
     config.backend.neo4j.user,
@@ -83,6 +85,8 @@ async function main(): Promise<void> {
     models: ai.models,
     ceilings: ai.limits,
     toolResultChars: ai.limits.toolResultChars,
+    approvals,
+    approvalTtlHours: ai.approvals.ttlHours,
     owner,
     publish: (event) => events.publish(event),
     // A chain's next step starts at once, not at the sweep's next tick.
@@ -95,6 +99,7 @@ async function main(): Promise<void> {
   });
   const housekeeping = new Housekeeping({
     runs,
+    approvals,
     redis,
     queue,
     publish: (event) => events.publish(event),
