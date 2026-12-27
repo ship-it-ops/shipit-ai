@@ -3,6 +3,10 @@
 <!-- Generated from the notes' frontmatter by ship-agent-context (`agent_context.py index`).
      Do not edit by hand; if this file conflicts in a merge, regenerate it. -->
 
+## Unfinished work
+
+- [agents-milestone-3a-approvals](status/agents-milestone-3a-approvals.md) — Build docs/superpowers/plans/2026-12-26-agents-approvals.md (11 tasks) subagent-driven on agents-approvals; a PR only when the owner asks
+
 ## Instructions
 
 - [integrate-through-pull-requests](instructions/integrate-through-pull-requests.md) — Integrate a branch into main only through a pull request: never merge into main locally; the pull request runs its checks and is merged from there.

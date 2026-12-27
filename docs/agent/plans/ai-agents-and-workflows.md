@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-09-30
-updated: 2026-12-17
+updated: 2026-12-27
 author: claude-session-2026-09-30
 tags: [ai, agents, workflows, mcp, permissions, postgres]
 importance: core
@@ -185,7 +185,13 @@ agent-runner and web-ui against a scratch database migrated to `0005` and Redis 
    and creating a webhook trigger answered `503`, and the schedule kept firing.
 
 Every run ended `MODEL_ERROR`: the machine's Google credentials had expired (`invalid_rapt`),
-so no model answered. Nothing in the trigger path depends on it.
+so no model answered. Nothing in the trigger path depends on it. Its follow-ups merged as
+pull request #166.
+
+**Milestone 3 is split in three plans**: 3a approvals and graph edits by agents, 3b connections
+and external MCP servers, 3c the GitHub actions App and its tools. The 3a plan,
+`docs/superpowers/plans/2026-12-26-agents-approvals.md`, was approved on 2026-12-27 and is
+handed to the next agent: [agents-milestone-3a-approvals](../status/agents-milestone-3a-approvals.md).
 
 ## Related
 
