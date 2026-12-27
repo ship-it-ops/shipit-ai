@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-01-ai-agents-and-workflows-design.md` (§Run lifecycle, §Tool gateway "Deciding a call" and "Approvals", §Tool sources "Graph, write", §Data model `approvals`, §API, §Config `ai.approvals`, §Secrets `run-token`, §Web UI, §Safety; Milestone 3 in §Milestones). Milestone 3 is split into three plans; this is the first. 3b (connections and external MCP) and 3c (the GitHub actions App) follow.
 
-**Base.** `9f7907a` on `main`; branch `agents-approvals`. The next free migration number is `0006`.
+**Base.** `4051124` on `main` (written at `9f7907a`; #166 has merged into the branch since, and touches only files Tasks 9 and 10 read: the sidebar no longer marks Activity "Soon"); branch `agents-approvals`. The next free migration number is `0006`.
 
 ## Decisions this plan makes that the spec leaves open
 
