@@ -107,6 +107,9 @@ export interface ToolCallRecord {
   error: unknown;
   startedAt: string | null;
   finishedAt: string | null;
+  /** See hashToolInput; null for a call recorded without one. */
+  inputHash: string | null;
+  approvalId: string | null;
 }
 
 export interface CreateRunInput {
@@ -139,6 +142,8 @@ export interface StartToolCallInput {
   input: unknown;
   /** Set when the call is decided without running (denied, invalid input). */
   error?: unknown;
+  /** See hashToolInput. */
+  inputHash?: string | null;
 }
 
 export interface ListRunsOptions {
@@ -231,6 +236,8 @@ interface ToolCallRow {
   error: unknown;
   started_at: Date | null;
   finished_at: Date | null;
+  input_hash: string | null;
+  approval_id: string | null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -303,6 +310,8 @@ function toToolCall(row: ToolCallRow): ToolCallRecord {
     error: row.error,
     startedAt: isoOrNull(row.started_at),
     finishedAt: isoOrNull(row.finished_at),
+    inputHash: row.input_hash,
+    approvalId: row.approval_id,
   };
 }
 
@@ -716,10 +725,10 @@ export class RunStore {
   async startToolCall(input: StartToolCallInput, owner?: string): Promise<ToolCallRecord> {
     const { rows } = await this.db.query<ToolCallRow>(
       `INSERT INTO tool_calls (id, run_id, call_id, message_seq, tool_id, service, effect, policy,
-                               decision, status, input, error, started_at, finished_at)
+                               decision, status, input, error, input_hash, started_at, finished_at)
        SELECT $1::uuid, $2::uuid, $3::text, $4::integer, $5::text, $6::text, $7::text, $8::text,
-              $9::text, $10::text, $11::jsonb, $12::jsonb, now(),
-              CASE WHEN $10::text = 'executing' THEN NULL ELSE now() END
+              $9::text, $10::text, $11::jsonb, $12::jsonb, $14::text, now(),
+              CASE WHEN $10::text IN ('pending', 'executing') THEN NULL ELSE now() END
         WHERE $13::text IS NULL
            OR EXISTS (SELECT 1 FROM runs WHERE id = $2::uuid AND lease_owner = $13::text)
        ON CONFLICT (run_id, call_id) DO UPDATE
@@ -742,6 +751,7 @@ export class RunStore {
         json(input.input),
         input.error === undefined ? null : json(input.error),
         owner ?? null,
+        input.inputHash ?? null,
       ],
     );
     if (!rows[0]) throw new RunLeaseLostError(input.runId);

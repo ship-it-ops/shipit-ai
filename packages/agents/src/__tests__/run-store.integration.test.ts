@@ -372,6 +372,47 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     expect((await runs.listToolCalls(run.id)).map((c) => c.callId)).toEqual(['call_1']);
   });
 
+  it('keeps a pending call unfinished', async () => {
+    const run = await make();
+    const pending = await runs.startToolCall({
+      runId: run.id,
+      callId: 'call_p',
+      messageSeq: 1,
+      toolId: 'gh.comment',
+      service: 'gh',
+      effect: 'write',
+      policy: 'ask',
+      decision: 'ask',
+      status: 'pending',
+      input: { body: 'hi' },
+    });
+    expect(pending).toMatchObject({ status: 'pending', finishedAt: null });
+    expect(pending.startedAt).not.toBeNull();
+  });
+
+  it('stores the input hash of a call', async () => {
+    const run = await make();
+    const base = {
+      runId: run.id,
+      messageSeq: 1,
+      toolId: 'graph.find_owners',
+      service: 'graph',
+      effect: 'read' as const,
+      policy: 'allow' as const,
+      decision: 'allow' as const,
+      status: 'executing' as const,
+      input: { entity: 'payments-api' },
+    };
+    const hashed = await runs.startToolCall({
+      ...base,
+      callId: 'call_h',
+      inputHash: 'a'.repeat(64),
+    });
+    expect(hashed).toMatchObject({ inputHash: 'a'.repeat(64), approvalId: null });
+    const plain = await runs.startToolCall({ ...base, callId: 'call_n' });
+    expect(plain.inputHash).toBeNull();
+  });
+
   const writeCall = (runId: string) => ({
     runId,
     callId: 'call_w',

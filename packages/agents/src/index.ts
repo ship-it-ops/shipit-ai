@@ -55,6 +55,7 @@ export type {
   ToolCallRecord,
   ToolCallStatus,
 } from './run-store.js';
+export { hashToolInput } from './tool-input-hash.js';
 export { resolveTools } from './tools.js';
 export type { ResolvedTool, ToolDescriptor } from './tools.js';
 export {

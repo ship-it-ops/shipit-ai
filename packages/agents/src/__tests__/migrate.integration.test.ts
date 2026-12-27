@@ -56,6 +56,17 @@ describe.skipIf(!DATABASE_TEST_URL)('runMigrations — Postgres integration', ()
     ).rejects.toThrow(/triggers_secret_only_for_webhook/);
   });
 
+  it('refuses an approval that is decided but has no decision time', async () => {
+    database = await createTestDatabase();
+    await runMigrations({ db: database.db, dir: MIGRATIONS_DIR });
+    await expect(
+      database.db.query(
+        `INSERT INTO approvals (id, run_id, tool_call_id, summary, input_hash, status, expires_at)
+         VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 's', 'h', 'approved', now())`,
+      ),
+    ).rejects.toThrow(/approvals_settled_when_decided/);
+  });
+
   it('treats a missing directory as nothing to apply', async () => {
     database = await createTestDatabase();
     const result = await runMigrations({
