@@ -507,22 +507,31 @@ export class AgentLoop implements AgentRuntime {
           outputs[i] = { error };
         });
       };
-      // A write or delete that was running when the runner stopped is never
-      // repeated (design decision 13): the model is told to check first. The
-      // same holds against a worker that is alive but lost the run: the store
-      // starts a call only for the lease holder, and never starts a write
-      // already in flight.
-      const outcomeUnknown = (row: ToolCallRecord) => {
-        writes.push(async () => {
-          await runs.finishToolCall(row.id, { status: 'outcome_unknown', error: OUTCOME_UNKNOWN });
-          outputs[i] = { error: OUTCOME_UNKNOWN };
-        });
-      };
       const runIt = ({ resolved, tool }: Offered, input: Record<string, unknown>) => {
         (resolved.effect === 'read' ? reads : writes).push(async () => {
           outputs[i] = await this.execute(holder, baseOf(resolved), tool, input);
         });
       };
+
+      // A write or delete that was running when the runner stopped is never
+      // repeated (design decision 13): the model is told to check first. The
+      // effect is the stored one, so this holds whatever the runner offers
+      // now, approved or not. The same holds against a worker that is alive
+      // but lost the run: the store starts a call only for the lease holder,
+      // and never starts a write already in flight.
+      if (
+        prior?.status === 'executing' &&
+        (prior.effect === 'write' || prior.effect === 'delete')
+      ) {
+        writes.push(async () => {
+          await runs.finishToolCall(prior.id, {
+            status: 'outcome_unknown',
+            error: OUTCOME_UNKNOWN,
+          });
+          outputs[i] = { error: OUTCOME_UNKNOWN };
+        });
+        return;
+      }
 
       // A call that has an approval follows it first, whatever the runner
       // offers now: while the approval is pending the step waits (a pending
@@ -539,10 +548,6 @@ export class AgentLoop implements AgentRuntime {
           throw new Error(
             `Tool call ${prior.id} is ${prior.status} but its approval is ${approval?.status ?? 'missing'}.`,
           );
-        }
-        if (prior.status === 'executing' && prior.effect !== 'read') {
-          outcomeUnknown(prior);
-          return;
         }
         if (!entry) {
           fail(prior, unknownTool(call.name));
@@ -585,10 +590,6 @@ export class AgentLoop implements AgentRuntime {
         return;
       }
       const { resolved, tool } = entry;
-      if (prior?.status === 'executing' && resolved.effect !== 'read') {
-        outcomeUnknown(prior);
-        return;
-      }
       const parsed = tool.parse(call.input);
       if (!parsed.ok) {
         reads.push(async () => {

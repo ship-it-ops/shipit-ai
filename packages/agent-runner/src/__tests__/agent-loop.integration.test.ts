@@ -1206,6 +1206,22 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       });
     });
 
+    // The runner can come back without a tool (its prerequisites are missing):
+    // a write it left in flight is still reported, not treated as a lost run.
+    it('reports an unknown outcome for a write in flight when the runner comes back without its tool', async () => {
+      const run = await crashedMidTool('write');
+      const model = new ScriptedModel([answer('I will check before retrying.')]);
+      expect(await loop(model, []).instance.process(run.id)).toBe('finished');
+
+      const error = { code: 'OUTCOME_UNKNOWN', message: expect.stringMatching(/check/i) };
+      expect(await runs.listToolCalls(run.id)).toEqual([
+        expect.objectContaining({ callId: 'c1', status: 'outcome_unknown', error }),
+      ]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+      expect(model.requests).toHaveLength(1);
+      expect((await reload(run.id)).status).toBe('succeeded');
+    });
+
     it('reuses a result that was recorded before the crash instead of running the tool again', async () => {
       const run = await crashedMidTool('read');
       const [row] = await runs.listToolCalls(run.id);
