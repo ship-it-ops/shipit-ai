@@ -114,6 +114,7 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'payments-api',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     const manual = storedClaims().find((c) => c.source === 'manual:alice@x');
@@ -134,6 +135,7 @@ describe('ManualEditService', () => {
       value: 'payments-api',
       evidence: 'renamed in JIRA-123',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.evidence).toBe(
       'renamed in JIRA-123',
@@ -147,12 +149,14 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'v1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await service.setManualClaim({
       entityId: ID,
       propertyKey: 'name',
       value: 'v2',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     const manuals = storedClaims().filter((c) => c.source === 'manual:alice@x');
@@ -167,8 +171,15 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'a',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
-    await service.setManualClaim({ entityId: ID, propertyKey: 'name', value: 'b', actor: 'bob@x' });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'b',
+      actor: 'bob@x',
+      source: 'manual:bob@x',
+    });
     expect(storedClaims().filter((c) => c.source.startsWith('manual:'))).toHaveLength(2);
   });
 
@@ -181,6 +192,7 @@ describe('ManualEditService', () => {
         propertyKey: 'name',
         value: 42 as any,
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditValidationError', code: 'INVALID_VALUE_TYPE' });
     // nothing written
@@ -199,6 +211,7 @@ describe('ManualEditService', () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         evidence: { url: 'http://x' } as any,
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditValidationError', code: 'INVALID_VALUE_TYPE' });
     // nothing written
@@ -213,6 +226,7 @@ describe('ManualEditService', () => {
       value: 'payments-api',
       evidence: null,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.evidence).toBeNull();
   });
@@ -224,6 +238,7 @@ describe('ManualEditService', () => {
         propertyKey: 'name',
         value: 'x',
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'ENTITY_NOT_FOUND' });
   });
@@ -236,6 +251,7 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'payments-api',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     const ev = fake.events.find((e) => e.kind === 'manual_set')!;
     expect(ev).toBeDefined();
@@ -252,22 +268,95 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'override',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(
-      (await service.revertManualClaim({ entityId: ID, propertyKey: 'name', actor: 'alice@x' }))
-        .property.effective_value,
+      (
+        await service.revertManualClaim({
+          entityId: ID,
+          propertyKey: 'name',
+          actor: 'alice@x',
+          source: 'manual:alice@x',
+        })
+      ).property.effective_value,
     ).toBe('api');
     expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(false);
     expect(fake.events.some((e) => e.kind === 'manual_revert')).toBe(true);
   });
 
+  it('writes an agent’s claim under its own source and records its run in the audit', async () => {
+    fake.seed(ID, 'Repository', [claim({})]);
+    const res = await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent-name',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    const agentClaim = storedClaims().find((c) => c.source === 'agent:a1');
+    expect(agentClaim).toBeDefined();
+    expect(agentClaim!.value).toBe('agent-name');
+    expect(storedClaims().some((c) => c.source.startsWith('manual:'))).toBe(false);
+    expect(res.property.effective_value).toBe('agent-name');
+    const ev = fake.events.find((e) => e.kind === 'manual_set')!;
+    expect(ev.actor).toBe('agent:a1');
+    expect(ev.runId).toBe('run-7');
+  });
+
+  it('reverts only the agent’s own claim', async () => {
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(storedClaims().some((c) => c.source === 'agent:a1')).toBe(true);
+    const res = await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+    });
+    expect(storedClaims().some((c) => c.source === 'agent:a1')).toBe(false);
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+    expect(res.property.effective_value).toBe('person');
+    // An agent with no claim of its own finds nothing to remove.
+    await expect(
+      service.revertManualClaim({
+        entityId: ID,
+        propertyKey: 'name',
+        actor: 'agent:a2',
+        source: 'agent:a2',
+      }),
+    ).rejects.toMatchObject({ code: 'NO_MANUAL_CLAIM' });
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+  });
+
   it('revert with targetActor removes another actor manual claim (admin)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
-    await service.setManualClaim({ entityId: ID, propertyKey: 'name', value: 'b', actor: 'bob@x' });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'b',
+      actor: 'bob@x',
+      source: 'manual:bob@x',
+    });
     await service.revertManualClaim({
       entityId: ID,
       propertyKey: 'name',
       actor: 'admin@x',
+      source: 'manual:admin@x',
       targetActor: 'bob@x',
     });
     expect(storedClaims().some((c) => c.source === 'manual:bob@x')).toBe(false);
@@ -276,13 +365,23 @@ describe('ManualEditService', () => {
   it('revert with no matching manual claim throws ManualEditNotFoundError (idempotent 204)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
     await expect(
-      service.revertManualClaim({ entityId: ID, propertyKey: 'name', actor: 'alice@x' }),
+      service.revertManualClaim({
+        entityId: ID,
+        propertyKey: 'name',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'NO_MANUAL_CLAIM' });
   });
 
   it('revert on a missing node throws ManualEditNotFoundError ENTITY_NOT_FOUND', async () => {
     await expect(
-      service.revertManualClaim({ entityId: 'shipit://nope', propertyKey: 'name', actor: 'a' }),
+      service.revertManualClaim({
+        entityId: 'shipit://nope',
+        propertyKey: 'name',
+        actor: 'a',
+        source: 'manual:a',
+      }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'ENTITY_NOT_FOUND' });
   });
 });

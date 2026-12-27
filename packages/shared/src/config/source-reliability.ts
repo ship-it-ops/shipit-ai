@@ -19,13 +19,15 @@ export interface SourceReliabilityEntry {
   independence_group: string;
   /** Source names whose lineage this source re-derives (also not independent of). */
   derivesFrom: string[];
-  /** Whether time-decay applies. Human attestations (manual/verified) do not decay. */
+  /** Whether time-decay applies. Human attestations (manual/verified) and agent edits do not decay. */
   decays: boolean;
 }
 
 export const SOURCE_RELIABILITY: Record<string, SourceReliabilityEntry> = {
   verified: { reliability: 0.99, independence_group: 'human', derivesFrom: [], decays: false },
   manual: { reliability: 0.95, independence_group: 'human', derivesFrom: [], decays: false },
+  // An agent's graph edits: trusted below a person's, above every connector.
+  agent: { reliability: 0.9, independence_group: 'agent', derivesFrom: [], decays: false },
   backstage: {
     reliability: 0.85,
     independence_group: 'catalog',
@@ -56,6 +58,7 @@ const DEFAULT_ENTRY: SourceReliabilityEntry = {
 export const SOURCE_PRIORITY_ORDER: string[] = [
   'verified',
   'manual',
+  'agent',
   'backstage',
   'github',
   'login',
@@ -115,14 +118,16 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
  *   2. then most-recent `ingested_at` (the freshest human edit);
  *   3. then `source` lexicographically as a final stable key.
  *
- * Returns null when no `verified:`/`manual:` claim is present (caller falls
+ * An `agent:<id>` claim is considered too; it ranks after `manual`.
+ *
+ * Returns null when no `verified:`/`manual:`/`agent:` claim is present (caller falls
  * back to its confidence-based strategy).
  */
 export function pickManualOverride(claims: PropertyClaim[]): PropertyClaim | null {
   let best: PropertyClaim | null = null;
   for (const c of claims) {
     const key = sourceKey(c.source);
-    if (key !== 'verified' && key !== 'manual') continue;
+    if (key !== 'verified' && key !== 'manual' && key !== 'agent') continue;
     if (best === null || compareOverride(c, best) < 0) best = c;
   }
   return best;

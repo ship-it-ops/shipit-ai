@@ -141,7 +141,11 @@ class FakeNeo4j {
       const matches = this.edges.filter(
         (e) => e.from === p.from && e.to === p.to && e.type === type,
       );
-      const manual = matches.filter((e) => e.props._manual_actor != null).length;
+      const manual = matches.filter(
+        (e) =>
+          e.props._manual_actor != null &&
+          (p.ownedBy == null || e.props._manual_actor === p.ownedBy),
+      ).length;
       return {
         records: [
           {
@@ -156,7 +160,13 @@ class FakeNeo4j {
       const type = matchType(cypher);
       this.edges = this.edges.filter(
         (e) =>
-          !(e.from === p.from && e.to === p.to && e.type === type && e.props._manual_actor != null),
+          !(
+            e.from === p.from &&
+            e.to === p.to &&
+            e.type === type &&
+            e.props._manual_actor != null &&
+            (p.ownedBy == null || e.props._manual_actor === p.ownedBy)
+          ),
       );
       return { records: [] };
     }
@@ -219,6 +229,7 @@ describe('RelationEditService.addRelation', () => {
       to: SVC,
       type: 'OWNS',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res).toEqual({ created: true });
     const edge = fake.edges.find((e) => e.type === 'OWNS')!;
@@ -232,6 +243,22 @@ describe('RelationEditService.addRelation', () => {
     expect(ev).toMatchObject({ actor: 'alice@x', from: TEAM, to: SVC, type: 'OWNS' });
   });
 
+  it('marks a relation the agent added with its source', async () => {
+    await service.addRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    const edge = fake.edges.find((e) => e.type === 'OWNS')!;
+    expect(edge.props._source).toBe('agent:a1');
+    expect(edge.props._manual_actor).toBe('agent:a1');
+    const ev = fake.events.find((e) => e.kind === 'relation_added')!;
+    expect(ev).toMatchObject({ actor: 'agent:a1', runId: 'run-7' });
+  });
+
   it('carries through caller-supplied edge properties', async () => {
     await service.addRelation({
       from: TEAM,
@@ -239,6 +266,7 @@ describe('RelationEditService.addRelation', () => {
       type: 'OWNS',
       properties: { note: 'org chart' },
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(fake.edges.find((e) => e.type === 'OWNS')!.props.note).toBe('org chart');
   });
@@ -257,6 +285,7 @@ describe('RelationEditService.addRelation', () => {
       type: 'OWNS',
       properties: { since: 'HACKED' },
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res).toEqual({ created: false, preexistingConnectorEdge: true });
     const edge = fake.edges.find((e) => e.type === 'OWNS')!;
@@ -269,9 +298,21 @@ describe('RelationEditService.addRelation', () => {
   });
 
   it('over the actor own manual edge is an idempotent no-op (created:false)', async () => {
-    await service.addRelation({ from: TEAM, to: SVC, type: 'OWNS', actor: 'alice@x' });
+    await service.addRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
     fake.events.length = 0;
-    const res = await service.addRelation({ from: TEAM, to: SVC, type: 'OWNS', actor: 'alice@x' });
+    const res = await service.addRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
     expect(res).toEqual({ created: false });
     expect(fake.edges.filter((e) => e.type === 'OWNS')).toHaveLength(1);
     expect(fake.events).toHaveLength(0);
@@ -291,6 +332,7 @@ describe('RelationEditService.addRelation', () => {
         type: 'OWNS',
         properties: { _manual_actor: 'attacker@x', _source: 'github', _ingested_at: 'x' },
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PROPERTIES' });
     expect(fake.edges).toHaveLength(0);
@@ -305,6 +347,7 @@ describe('RelationEditService.addRelation', () => {
         type: 'OWNS',
         properties: { _manual_actor: null },
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PROPERTIES' });
     expect(fake.edges).toHaveLength(0);
@@ -321,6 +364,7 @@ describe('RelationEditService.addRelation', () => {
         type: 'OWNS',
         properties: { tags: ['a', null] },
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PROPERTIES' });
     expect(fake.edges).toHaveLength(0);
@@ -333,6 +377,7 @@ describe('RelationEditService.addRelation', () => {
       type: 'OWNS',
       properties: { note: 'legit' },
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res).toEqual({ created: true });
     const edge = fake.edges.find((e) => e.type === 'OWNS')!;
@@ -344,10 +389,22 @@ describe('RelationEditService.addRelation', () => {
 
   it('rejects a type not in the schema with INVALID_RELATION_TYPE (400)', async () => {
     await expect(
-      service.addRelation({ from: TEAM, to: SVC, type: 'NOT_A_TYPE', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: SVC,
+        type: 'NOT_A_TYPE',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toBeInstanceOf(RelationEditValidationError);
     await expect(
-      service.addRelation({ from: TEAM, to: SVC, type: 'NOT_A_TYPE', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: SVC,
+        type: 'NOT_A_TYPE',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'INVALID_RELATION_TYPE' });
     expect(fake.edges).toHaveLength(0);
   });
@@ -357,34 +414,64 @@ describe('RelationEditService.addRelation', () => {
     // not a schema key, so it is rejected BEFORE sanitize ever runs. Crucially,
     // we never sanitize-then-accept.
     await expect(
-      service.addRelation({ from: TEAM, to: SVC, type: 'OWNS]->(x)//', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: SVC,
+        type: 'OWNS]->(x)//',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'INVALID_RELATION_TYPE' });
     expect(fake.edges).toHaveLength(0);
   });
 
   it('rejects a self-loop with SELF_LOOP (400)', async () => {
     await expect(
-      service.addRelation({ from: SVC, to: SVC, type: 'DEPENDS_ON', actor: 'alice@x' }),
+      service.addRelation({
+        from: SVC,
+        to: SVC,
+        type: 'DEPENDS_ON',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'SELF_LOOP' });
     expect(fake.edges).toHaveLength(0);
   });
 
   it('rejects a missing FROM endpoint with ENDPOINT_NOT_FOUND (404)', async () => {
     await expect(
-      service.addRelation({ from: 'shipit://nope', to: SVC, type: 'OWNS', actor: 'alice@x' }),
+      service.addRelation({
+        from: 'shipit://nope',
+        to: SVC,
+        type: 'OWNS',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toBeInstanceOf(RelationEditNotFoundError);
   });
 
   it('rejects a missing TO endpoint with ENDPOINT_NOT_FOUND (404)', async () => {
     await expect(
-      service.addRelation({ from: TEAM, to: 'shipit://nope', type: 'OWNS', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: 'shipit://nope',
+        type: 'OWNS',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'ENDPOINT_NOT_FOUND' });
   });
 
   it('rejects a from/to endpoint whose label violates the schema constraint (400)', async () => {
     // OWNS requires from=Team; a LogicalService from-node violates it.
     await expect(
-      service.addRelation({ from: SVC2, to: SVC, type: 'OWNS', actor: 'alice@x' }),
+      service.addRelation({
+        from: SVC2,
+        to: SVC,
+        type: 'OWNS',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'ENDPOINT_LABEL_MISMATCH' });
     expect(fake.edges).toHaveLength(0);
   });
@@ -417,7 +504,13 @@ describe('RelationEditService.addRelation — schema cardinality', () => {
     // SVC is already OWNED by a different team (connector edge).
     fake.seedEdge({ from: OTHER_TEAM, to: SVC, type: 'OWNS', props: { _source: 'github' } });
     await expect(
-      service.addRelation({ from: TEAM, to: SVC, type: 'OWNS', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: SVC,
+        type: 'OWNS',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'CARDINALITY_VIOLATION' });
     // No manual edge written.
     expect(fake.edges.filter((e) => e.props._manual_actor != null)).toHaveLength(0);
@@ -425,28 +518,52 @@ describe('RelationEditService.addRelation — schema cardinality', () => {
 
   it('1:N (OWNS) — re-adding the SAME pair is not a cardinality violation (idempotent)', async () => {
     fake.seedEdge({ from: TEAM, to: SVC, type: 'OWNS', props: { _manual_actor: 'alice@x' } });
-    const res = await service.addRelation({ from: TEAM, to: SVC, type: 'OWNS', actor: 'alice@x' });
+    const res = await service.addRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
     expect(res).toEqual({ created: false });
   });
 
   it('N:1 (RUNS_IN) — rejects a second target on the FROM side (each service runs in one env)', async () => {
     fake.seedEdge({ from: SVC, to: ENV, type: 'RUNS_IN', props: { _source: 'kubernetes' } });
     await expect(
-      service.addRelation({ from: SVC, to: ENV2, type: 'RUNS_IN', actor: 'alice@x' }),
+      service.addRelation({
+        from: SVC,
+        to: ENV2,
+        type: 'RUNS_IN',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'CARDINALITY_VIOLATION' });
   });
 
   it('1:1 (PRIMARY_OF) — rejects a conflict on the FROM side', async () => {
     fake.seedEdge({ from: TEAM, to: SVC, type: 'PRIMARY_OF', props: { _manual_actor: 'x@x' } });
     await expect(
-      service.addRelation({ from: TEAM, to: SVC2, type: 'PRIMARY_OF', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM,
+        to: SVC2,
+        type: 'PRIMARY_OF',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'CARDINALITY_VIOLATION' });
   });
 
   it('1:1 (PRIMARY_OF) — rejects a conflict on the TO side', async () => {
     fake.seedEdge({ from: TEAM, to: SVC, type: 'PRIMARY_OF', props: { _manual_actor: 'x@x' } });
     await expect(
-      service.addRelation({ from: TEAM2, to: SVC, type: 'PRIMARY_OF', actor: 'alice@x' }),
+      service.addRelation({
+        from: TEAM2,
+        to: SVC,
+        type: 'PRIMARY_OF',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ code: 'CARDINALITY_VIOLATION' });
   });
 
@@ -457,6 +574,7 @@ describe('RelationEditService.addRelation — schema cardinality', () => {
       to: SVC3,
       type: 'DEPENDS_ON',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res).toEqual({ created: true });
   });
@@ -471,6 +589,45 @@ describe('RelationEditService.deleteRelation', () => {
     service = makeService(fake);
     fake.seedNode(TEAM, 'Team');
     fake.seedNode(SVC, 'LogicalService');
+  });
+
+  it('removes only relations the agent added', async () => {
+    fake.seedEdge({ from: TEAM, to: SVC, type: 'OWNS', props: { _manual_actor: 'alice@x' } });
+    // A person's manual edge is not the agent's: nothing is removed.
+    const none = await service.deleteRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'agent:a1',
+      ownedBy: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(none).toBe(false);
+    expect(fake.edges).toHaveLength(1);
+    expect(fake.events.some((e) => e.kind === 'relation_removed')).toBe(false);
+
+    // Once the agent has its own edge, that one is removed.
+    fake.edges = [];
+    fake.seedEdge({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      props: { _manual_actor: 'agent:a1', _source: 'agent:a1' },
+    });
+    const removed = await service.deleteRelation({
+      from: TEAM,
+      to: SVC,
+      type: 'OWNS',
+      actor: 'agent:a1',
+      ownedBy: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(removed).toBe(true);
+    expect(fake.edges).toHaveLength(0);
+    expect(fake.events.find((e) => e.kind === 'relation_removed')).toMatchObject({
+      actor: 'agent:a1',
+      runId: 'run-7',
+    });
   });
 
   it('removes a manual edge and writes a relation_removed audit', async () => {

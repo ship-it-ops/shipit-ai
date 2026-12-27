@@ -276,6 +276,19 @@ describe('ReconciliationService — manual-edit migration on merge (T-merge)', (
     expect(audit.nodeId).toBe(SURVIVOR);
   });
 
+  it('carries an agent claim to the surviving entity on a merge', async () => {
+    seedPair(
+      [claim({ value: 'silver' })],
+      [claim({ source: 'agent:a1', source_id: 'agent://#tier', value: 'gold' })],
+    );
+
+    await service.confirmMerge(CAND, 'admin@x');
+
+    const migrated = fake.claimsOf(SURVIVOR).find((c) => c.source === 'agent:a1');
+    expect(migrated, 'agent claim should be migrated to survivor').toBeDefined();
+    expect(migrated!.value).toBe('gold');
+  });
+
   it('does not migrate plain connector claims (only human attestations move)', async () => {
     seedPair(
       [claim({ value: 'silver' })],

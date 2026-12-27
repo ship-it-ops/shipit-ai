@@ -164,6 +164,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s1b'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res).toEqual({ created: true });
 
@@ -194,6 +195,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       type: REL,
       properties: { weight: 999, label: 'CLOBBERED' },
       actor: 'bob@x',
+      source: 'manual:bob@x',
     });
     expect(res).toEqual({ created: false, preexistingConnectorEdge: true });
 
@@ -219,6 +221,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s3b'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(first).toEqual({ created: true });
 
@@ -227,6 +230,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s3b'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(second).toEqual({ created: false }); // no preexistingConnectorEdge flag
 
@@ -245,6 +249,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
         to: svcId('s4b'),
         type: 'NOT_A_REAL_TYPE',
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_RELATION_TYPE' });
     // Sanity: nothing got written under any type.
@@ -266,6 +271,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
         to: svcId('s4d'),
         type: 'OWNS]->(x)//',
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toBeInstanceOf(RelationEditValidationError);
     const any = await neo4j.runQuery(
@@ -285,6 +291,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
         to: svcId('s4f'),
         type: 'OWNS',
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'ENDPOINT_LABEL_MISMATCH' });
     expect(await countEdges(svcId('s4e'), svcId('s4f'), 'OWNS')).toBe(0);
@@ -296,6 +303,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s4f'),
       type: 'OWNS',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(ok).toEqual({ created: true });
     expect(await countEdges(teamId('s4team'), svcId('s4f'), 'OWNS')).toBe(1);
@@ -317,6 +325,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
         type: REL,
         properties: { meta: { nested: 'nope' } },
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PROPERTIES' });
     expect(await countEdges(svcId('s5a'), svcId('s5b'), REL)).toBe(0); // no edge created
@@ -328,6 +337,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       type: REL,
       properties: { weight: 5, note: 'manual', tags: ['a', 'b'], active: true },
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(ok).toEqual({ created: true });
     const edges = await readEdges(svcId('s5a'), svcId('s5b'), REL);
@@ -356,6 +366,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
         type: REL,
         properties: { _manual_actor: 'attacker@x', _source: 'github', _ingested_at: 'x' },
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PROPERTIES' });
     // Nothing slipped into the DB on the rejected attempt.
@@ -369,6 +380,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s5d'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(ok).toEqual({ created: true });
 
@@ -384,7 +396,13 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
   it('6a. deleting a manual edge removes it and writes a relation_removed audit row', async () => {
     await seedService('s6a');
     await seedService('s6b');
-    await rel.addRelation({ from: svcId('s6a'), to: svcId('s6b'), type: REL, actor: 'alice@x' });
+    await rel.addRelation({
+      from: svcId('s6a'),
+      to: svcId('s6b'),
+      type: REL,
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
     expect(await countEdges(svcId('s6a'), svcId('s6b'), REL)).toBe(1);
 
     const deleted = await rel.deleteRelation({
@@ -443,7 +461,13 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
     const depBefore = statsBefore.edgeCountsByType[REL] ?? 0;
     const editEventsBefore = statsBefore.nodesByLabel['GraphEditEvent'] ?? 0;
 
-    await rel.addRelation({ from: svcId('s7a'), to: svcId('s7b'), type: REL, actor: 'alice@x' });
+    await rel.addRelation({
+      from: svcId('s7a'),
+      to: svcId('s7b'),
+      type: REL,
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
     await rel.deleteRelation({
       from: svcId('s7a'),
       to: svcId('s7b'),
@@ -451,7 +475,13 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       actor: 'alice@x',
     });
     // Re-add so there is a live manual edge to count.
-    await rel.addRelation({ from: svcId('s7a'), to: svcId('s7b'), type: REL, actor: 'alice@x' });
+    await rel.addRelation({
+      from: svcId('s7a'),
+      to: svcId('s7b'),
+      type: REL,
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
 
     // Two GraphEditEvent audit nodes exist (1 added before delete is gone? no —
     // delete writes relation_removed; the re-add writes a second relation_added),
@@ -498,6 +528,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s9b'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(created.created).toBe(true);
 
@@ -508,6 +539,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s9b'),
       type: REL,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(matched).toEqual({ created: false });
 
@@ -519,6 +551,7 @@ describe.skipIf(!URI)('manual-RELATIONS write path — Neo4j integration (T5b)',
       to: svcId('s9b'),
       type: REL,
       actor: 'carol@x',
+      source: 'manual:carol@x',
     });
     expect(otherActor).toEqual({ created: false });
     const edges = await readEdges(svcId('s9a'), svcId('s9b'), REL);

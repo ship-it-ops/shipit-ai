@@ -73,13 +73,21 @@ export interface SetManualClaimInput {
   propertyKey: string;
   value: unknown;
   evidence?: string | null;
+  /** Who is recorded as the editor in the audit event (an email, or `agent:<id>`). */
   actor: string;
+  /** The claim's source, written as given: `manual:<email>` or `agent:<id>`. */
+  source: string;
+  /** The agent run the edit belongs to, recorded in the audit event. */
+  runId?: string | null;
 }
 
 export interface RevertManualClaimInput {
   entityId: string;
   propertyKey: string;
   actor: string;
+  /** The caller's own claim source (`manual:<email>` or `agent:<id>`). */
+  source: string;
+  runId?: string | null;
   /** Admin use: revert this actor's manual claim instead of the caller's own. */
   targetActor?: string;
 }
@@ -103,7 +111,7 @@ export class ManualEditService {
    * audit. v1 is string-only; a non-string value is rejected before any write.
    */
   async setManualClaim(input: SetManualClaimInput): Promise<ManualEditResult> {
-    const { entityId, propertyKey, value, actor } = input;
+    const { entityId, propertyKey, value, actor, source } = input;
     const evidence = input.evidence ?? null;
 
     // String-only (v1). Reject up front so T4a can map to 400 without a partial write.
@@ -130,7 +138,6 @@ export class ManualEditService {
 
       const priorValue = this.resolveEffective(loaded.claims, loaded.label, propertyKey);
       const now = new Date().toISOString();
-      const source = `manual:${actor}`;
 
       const claim: PropertyClaim = {
         property_key: propertyKey,
@@ -156,6 +163,7 @@ export class ManualEditService {
         propertyKey,
         priorValue,
         newValue: value,
+        runId: input.runId ?? null,
       });
 
       return this.buildResult(tx, entityId, next, loaded.label, propertyKey);
@@ -170,8 +178,8 @@ export class ManualEditService {
    */
   async revertManualClaim(input: RevertManualClaimInput): Promise<ManualEditResult> {
     const { entityId, propertyKey, actor } = input;
-    const removedActor = input.targetActor ?? actor;
-    const removedSource = `manual:${removedActor}`;
+    // An admin's targetActor names a person; otherwise the caller's own source.
+    const removedSource = input.targetActor ? `manual:${input.targetActor}` : input.source;
 
     return this.neo4j.runInWriteTransaction(async (tx) => {
       const loaded = await loadClaimsLocked(tx, entityId);
@@ -203,6 +211,7 @@ export class ManualEditService {
         propertyKey,
         priorValue,
         newValue,
+        runId: input.runId ?? null,
       });
 
       return this.buildResult(tx, entityId, next, loaded.label, propertyKey);
@@ -245,6 +254,7 @@ export class ManualEditService {
       propertyKey: string;
       priorValue: unknown;
       newValue: unknown;
+      runId: string | null;
     },
   ): Promise<void> {
     // Same tx as the claim write → atomic. Mirrors VerificationEvent's
@@ -254,7 +264,7 @@ export class ManualEditService {
        CREATE (e:GraphEditEvent {
          id: $id, kind: $kind, actor: $actor, entity_id: $entityId,
          property_key: $propertyKey, prior_value: $priorValue, new_value: $newValue,
-         ts: datetime()
+         run_id: $runId, ts: datetime()
        })
        CREATE (e)-[:EDITS]->(n)`,
       {
@@ -265,6 +275,7 @@ export class ManualEditService {
         propertyKey: e.propertyKey,
         priorValue: e.priorValue === undefined ? null : JSON.stringify(e.priorValue),
         newValue: e.newValue === undefined ? null : JSON.stringify(e.newValue),
+        runId: e.runId,
       },
     );
   }

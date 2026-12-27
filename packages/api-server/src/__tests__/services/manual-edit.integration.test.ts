@@ -240,6 +240,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     expect(res.property.effective_value).toBe('1');
@@ -258,6 +259,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(await effectiveTier(idFor('s2'))).toBe('1');
 
@@ -265,6 +267,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       entityId: idFor('s2'),
       propertyKey: PROP,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res.property.effective_value).toBe('3'); // fell back to the connector
 
@@ -290,6 +293,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'bob@x',
+      source: 'manual:bob@x',
     });
     expect((await readClaims(idFor('s3'))).claimsRev).toBe(2);
 
@@ -320,12 +324,14 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await manual.setManualClaim({
       entityId: idFor('s4'),
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // Exactly one manual:alice claim for this property — the second replaced the first.
@@ -350,12 +356,14 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: 'alice-val',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await manual.setManualClaim({
       entityId: idFor('s5'),
       propertyKey: PROP,
       value: 'bob-val',
       actor: 'bob@x',
+      source: 'manual:bob@x',
     });
 
     // Both manual claims coexist; the resolved winner must be stable across reads.
@@ -382,6 +390,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // The audit node exists in the graph...
@@ -414,6 +423,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // A connector resync brings a NEWER, DIFFERENT value than the manual override.
@@ -472,6 +482,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: 'human-only',
       actor: 'carol@x',
+      source: 'manual:carol@x',
     });
 
     // The loser's manual_set GraphEditEvent currently EDITS the loser.
