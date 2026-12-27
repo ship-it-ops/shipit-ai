@@ -86,6 +86,11 @@ interface ToolResult {
   output: unknown;
 }
 
+interface ToolError {
+  code: string;
+  message: string;
+}
+
 type AbortReason = 'cancelled' | 'lease_lost';
 
 /** Steps and tokens counted against the limits: the run's, or a chat turn's. */
@@ -101,6 +106,22 @@ const LIVE_CALL: ReadonlySet<ToolCallRecord['status']> = new Set(['pending', 'ex
 
 // The longest summary a person is shown for an approval.
 const SUMMARY_CHARS = 300;
+
+const OUTCOME_UNKNOWN: ToolError = {
+  code: 'OUTCOME_UNKNOWN',
+  message:
+    'The runner stopped while this call was running, so it may or may not have taken effect. Check its result before trying again.',
+};
+
+const APPROVAL_MISMATCH: ToolError = {
+  code: 'APPROVAL_MISMATCH',
+  message: 'The input differs from the one a person approved.',
+};
+
+const unknownTool = (name: string): ToolError => ({
+  code: 'UNKNOWN_TOOL',
+  message: `There is no tool named ${name}. Use only the tools you were given.`,
+});
 
 export class AgentLoop implements AgentRuntime {
   private readonly leaseSeconds: number;
@@ -468,12 +489,81 @@ export class AgentLoop implements AgentRuntime {
         return;
       }
       const entry = offered.get(call.name);
+      const baseOf = (resolved: ResolvedTool) => ({
+        runId: run.id,
+        callId: call.callId,
+        messageSeq,
+        toolId: resolved.id,
+        service: resolved.service,
+        effect: resolved.effect,
+        policy: resolved.policy,
+        decision: resolved.policy === 'ask' ? ('ask' as const) : ('allow' as const),
+        input: call.input ?? null,
+      });
+      // Ends the call's own row `failed`, without running it.
+      const fail = (row: ToolCallRecord, error: ToolError) => {
+        reads.push(async () => {
+          await runs.finishToolCall(row.id, { status: 'failed', error });
+          outputs[i] = { error };
+        });
+      };
+      // A write or delete that was running when the runner stopped is never
+      // repeated (design decision 13): the model is told to check first. The
+      // same holds against a worker that is alive but lost the run: the store
+      // starts a call only for the lease holder, and never starts a write
+      // already in flight.
+      const outcomeUnknown = (row: ToolCallRecord) => {
+        writes.push(async () => {
+          await runs.finishToolCall(row.id, { status: 'outcome_unknown', error: OUTCOME_UNKNOWN });
+          outputs[i] = { error: OUTCOME_UNKNOWN };
+        });
+      };
+      const runIt = ({ resolved, tool }: Offered, input: Record<string, unknown>) => {
+        (resolved.effect === 'read' ? reads : writes).push(async () => {
+          outputs[i] = await this.execute(holder, baseOf(resolved), tool, input);
+        });
+      };
+
+      // A call that has an approval follows it first, whatever the runner
+      // offers now: while the approval is pending the step waits (a pending
+      // approval would otherwise outlive its call and hold the run's next
+      // park), and only an approved call goes on to be checked and run.
+      if (prior?.approvalId) {
+        const approval = decisions.get(prior.approvalId);
+        if (approval?.status === 'pending') {
+          waiting = true;
+          return;
+        }
+        // A denied or expired approval finished its call, which was reused above.
+        if (approval?.status !== 'approved') {
+          throw new Error(
+            `Tool call ${prior.id} is ${prior.status} but its approval is ${approval?.status ?? 'missing'}.`,
+          );
+        }
+        if (prior.status === 'executing' && prior.effect !== 'read') {
+          outcomeUnknown(prior);
+          return;
+        }
+        if (!entry) {
+          fail(prior, unknownTool(call.name));
+          return;
+        }
+        const parsed = entry.tool.parse(call.input);
+        if (!parsed.ok) {
+          fail(prior, { code: 'INVALID_INPUT', message: parsed.message });
+          return;
+        }
+        if (hashToolInput(parsed.value) !== approval.inputHash) {
+          fail(prior, APPROVAL_MISMATCH);
+          return;
+        }
+        runIt(entry, parsed.value);
+        return;
+      }
+
       if (!entry) {
         reads.push(async () => {
-          const error = {
-            code: 'UNKNOWN_TOOL',
-            message: `There is no tool named ${call.name}. Use only the tools you were given.`,
-          };
+          const error = unknownTool(call.name);
           await runs.startToolCall(
             {
               runId: run.id,
@@ -495,71 +585,24 @@ export class AgentLoop implements AgentRuntime {
         return;
       }
       const { resolved, tool } = entry;
-      const base = {
-        runId: run.id,
-        callId: call.callId,
-        messageSeq,
-        toolId: resolved.id,
-        service: resolved.service,
-        effect: resolved.effect,
-        policy: resolved.policy,
-        decision: resolved.policy === 'ask' ? ('ask' as const) : ('allow' as const),
-        input: call.input ?? null,
-      };
-      // A write or delete that was running when the runner stopped is never
-      // repeated (design decision 13): the model is told to check first. The
-      // same holds against a worker that is alive but lost the run: the store
-      // starts a call only for the lease holder, and never starts a write that
-      // already has a row.
       if (prior?.status === 'executing' && resolved.effect !== 'read') {
-        writes.push(async () => {
-          const error = {
-            code: 'OUTCOME_UNKNOWN',
-            message:
-              'The runner stopped while this call was running, so it may or may not have taken effect. Check its result before trying again.',
-          };
-          await runs.finishToolCall(prior.id, { status: 'outcome_unknown', error });
-          outputs[i] = { error };
-        });
+        outcomeUnknown(prior);
         return;
       }
       const parsed = tool.parse(call.input);
       if (!parsed.ok) {
         reads.push(async () => {
           const error = { code: 'INVALID_INPUT', message: parsed.message };
-          await runs.startToolCall({ ...base, status: 'failed', error }, holder);
+          await runs.startToolCall({ ...baseOf(resolved), status: 'failed', error }, holder);
           outputs[i] = { error };
         });
         return;
       }
-      if (prior?.approvalId) {
-        const approval = decisions.get(prior.approvalId);
-        if (approval?.status === 'pending') {
-          waiting = true;
-          return;
-        }
-        // A denied or expired approval finished its call, which was reused above.
-        if (approval?.status !== 'approved') {
-          throw new Error(
-            `Tool call ${prior.id} is ${prior.status} but its approval is ${approval?.status ?? 'missing'}.`,
-          );
-        }
-        if (hashToolInput(parsed.value) !== approval.inputHash) {
-          reads.push(async () => {
-            const error = {
-              code: 'APPROVAL_MISMATCH',
-              message: 'The input differs from the one a person approved.',
-            };
-            await runs.finishToolCall(prior.id, { status: 'failed', error });
-            outputs[i] = { error };
-          });
-          return;
-        }
-      } else if (resolved.policy === 'ask') {
-        // Asked once per call: a call that already has an approval follows it.
+      // No approval yet: ask, once, and wait for the decision.
+      if (resolved.policy === 'ask') {
         asks.push(async () => {
           await approvals.open(
-            { ...base, status: 'pending', inputHash: hashToolInput(parsed.value) },
+            { ...baseOf(resolved), status: 'pending', inputHash: hashToolInput(parsed.value) },
             {
               summary: approvalSummary(resolved.id, parsed.value),
               ttlHours: this.opts.approvalTtlHours,
@@ -570,9 +613,7 @@ export class AgentLoop implements AgentRuntime {
         waiting = true;
         return;
       }
-      (resolved.effect === 'read' ? reads : writes).push(async () => {
-        outputs[i] = await this.execute(holder, base, tool, parsed.value);
-      });
+      runIt(entry, parsed.value);
     });
 
     // One at a time, in call order: each takes the run's row lock.
