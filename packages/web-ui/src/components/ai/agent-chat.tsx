@@ -78,6 +78,8 @@ export function AgentChat({
   // stream's messages and the run's status.
   const stored = useRunTranscript(runId, `${stream.messages.length}:${run?.status ?? ''}`);
   const canDecide = useCanDecide(useAgent(agentId).data?.createdBy);
+  // The run's status comes from the stream, which sends a `run` event when a
+  // decision lets the run go on; a decision only needs the records reloaded.
   const refreshAfterDecision = useRefreshAfterDecision(runId);
   const transcript = useMemo(
     () => buildTranscript(stream.messages, stored.data?.toolCalls ?? []),

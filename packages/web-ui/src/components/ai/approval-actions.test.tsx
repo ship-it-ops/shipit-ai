@@ -49,6 +49,14 @@ describe('ApprovalActions', () => {
     expect(decideApproval).toHaveBeenCalledWith('ap1', 'deny', undefined);
   });
 
+  it('keeps the buttons off after a decision is stored', async () => {
+    setup();
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(onDecided).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
+  });
+
   it('says when someone else already decided', async () => {
     vi.mocked(decideApproval).mockRejectedValue(
       new AgentApiError('not pending', { status: 409, code: 'APPROVAL_NOT_PENDING' }),

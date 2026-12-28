@@ -6,6 +6,7 @@ import { renderWithQuery } from '@/test/render-with-query';
 import {
   AgentApiError,
   cancelRun,
+  decideApproval,
   getAgent,
   getRunMessages,
   sendRunMessage,
@@ -22,6 +23,7 @@ vi.mock('@/lib/agents-api', async (importOriginal) => ({
   startRun: vi.fn(),
   sendRunMessage: vi.fn(),
   cancelRun: vi.fn(),
+  decideApproval: vi.fn(),
   getAgent: vi.fn(),
   getRunMessages: vi.fn(),
 }));
@@ -304,5 +306,53 @@ describe('AgentChat', () => {
     expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  it('goes on once the stream reports the run running after an approval', async () => {
+    vi.mocked(startRun).mockResolvedValue(run({}));
+    vi.mocked(decideApproval).mockResolvedValue({ approval: {} as never });
+    user = { capabilities: ['agents:read', 'approvals:decide'], email: 'ada@example.com' };
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: [],
+      toolCalls: [
+        {
+          id: 'tc1',
+          runId: 'r1',
+          callId: 'c1',
+          toolId: 'github.create_issue',
+          status: 'pending',
+          approvalId: 'ap1',
+          input: {},
+        } as unknown as ToolCall,
+      ],
+    });
+    setup();
+    await ask('open an issue');
+    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+    const source = FakeEventSource.last!;
+    source.emit('message', userMsg(0, 'open an issue'));
+    source.emit('message', {
+      runId: 'r1',
+      seq: 1,
+      role: 'assistant',
+      content: {
+        role: 'assistant',
+        content: [
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'github__create_issue', input: {} },
+        ],
+      },
+      createdAt: '',
+    });
+    source.emit('run', run({ status: 'waiting_approval' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(decideApproval).toHaveBeenCalledWith('ap1', 'approve');
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled();
+
+    source.emit('run', run({ status: 'running' }));
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled(); // still working
+    source.emit('message', answer(2, 'Done.'));
+    source.emit('run', run({ status: 'waiting_input' }));
+    await userEvent.type(screen.getByRole('textbox'), 'thanks');
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeEnabled();
   });
 });

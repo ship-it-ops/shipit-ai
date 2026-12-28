@@ -138,7 +138,11 @@ export function useCanDecide(agentCreatedBy: string | undefined): boolean {
   );
 }
 
-/** Reloads what a decision changes: the run, its transcript and the approvals list. */
+/**
+ * Reloads what a decision changes: the run page's run, its transcript and the
+ * approvals list. A live chat reads its run from the stream instead, so only
+ * its transcript records and the approvals list change there.
+ */
 export function useRefreshAfterDecision(runId: string | null): () => void {
   const client = useQueryClient();
   return () => {

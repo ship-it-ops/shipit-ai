@@ -40,7 +40,7 @@ function Approval({
   canDecide: boolean;
   onDecided?: () => void;
 }) {
-  const approvalId = call.status === 'pending' ? call.record?.approvalId : null;
+  const approvalId = waitsForApproval(call) ? call.record?.approvalId : null;
   if (!approvalId) return null;
   return canDecide ? (
     <ApprovalActions approvalId={approvalId} onDecided={() => onDecided?.()} />
@@ -49,6 +49,21 @@ function Approval({
       Waiting for an admin or the agent’s author to approve.
     </p>
   );
+}
+
+function waitsForApproval(call: TranscriptToolCall): boolean {
+  return call.status === 'pending' && !!call.record?.approvalId;
+}
+
+function hasCompactInput(call: TranscriptToolCall): boolean {
+  const input = json(call.input);
+  return input !== '' && input !== '{}';
+}
+
+// ToolCallCard draws a body box for any child it is given, even one that
+// renders nothing, so a compact call with nothing to show gets no child.
+function hasBody(call: TranscriptToolCall, detail: 'compact' | 'full'): boolean {
+  return detail === 'full' || hasCompactInput(call) || waitsForApproval(call);
 }
 
 function CallBody({
@@ -65,9 +80,10 @@ function CallBody({
   const input = json(call.input);
   const approval = <Approval call={call} canDecide={canDecide} onDecided={onDecided} />;
   if (detail === 'compact') {
+    const hasInput = hasCompactInput(call);
     return (
       <div className="flex flex-col gap-2">
-        {input && input !== '{}' && <span className="font-mono text-[12px]">{input}</span>}
+        {hasInput && <span className="font-mono text-[12px]">{input}</span>}
         {approval}
       </div>
     );
@@ -159,12 +175,14 @@ export function RunTranscript({
                   status={statusText(call)}
                   running={call.status === 'executing' || call.status === 'pending'}
                 >
-                  <CallBody
-                    call={call}
-                    detail={detail}
-                    canDecide={canDecide}
-                    onDecided={onDecided}
-                  />
+                  {hasBody(call, detail) ? (
+                    <CallBody
+                      call={call}
+                      detail={detail}
+                      canDecide={canDecide}
+                      onDecided={onDecided}
+                    />
+                  ) : null}
                 </ToolCallCard>
               ))}
               {item.text && <AnswerText text={item.text} />}

@@ -19,6 +19,9 @@ export function ApprovalActions({ approvalId, onDecided }: ApprovalActionsProps)
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  // Once a decision is stored (or found already settled) the buttons stay off
+  // until the transcript reloads and the card is gone.
+  const [settled, setSettled] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const decide = async (decision: 'approve' | 'deny') => {
@@ -30,10 +33,12 @@ export function ApprovalActions({ approvalId, onDecided }: ApprovalActionsProps)
       } else {
         await decideApproval(approvalId, 'approve');
       }
+      setSettled(true);
       onDecided();
     } catch (err) {
       if (err instanceof AgentApiError && err.status === 409) {
         setError('Someone already decided this, or it expired.');
+        setSettled(true);
         onDecided();
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -62,22 +67,32 @@ export function ApprovalActions({ approvalId, onDecided }: ApprovalActionsProps)
             <Button
               variant="destructive"
               size="sm"
-              disabled={busy}
+              disabled={busy || settled}
               onClick={() => void decide('deny')}
             >
               Deny
             </Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDenying(false)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || settled}
+              onClick={() => setDenying(false)}
+            >
               Cancel
             </Button>
           </div>
         </>
       ) : (
         <div className="flex gap-2">
-          <Button size="sm" disabled={busy} onClick={() => void decide('approve')}>
+          <Button size="sm" disabled={busy || settled} onClick={() => void decide('approve')}>
             Approve
           </Button>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => setDenying(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || settled}
+            onClick={() => setDenying(true)}
+          >
             Deny
           </Button>
         </div>

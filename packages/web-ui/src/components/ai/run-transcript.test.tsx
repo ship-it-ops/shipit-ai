@@ -114,6 +114,20 @@ describe('RunTranscript', () => {
     expect(onDecided).toHaveBeenCalled();
   });
 
+  it('renders no body for a compact call with no input and nothing to decide', () => {
+    const bare: TranscriptItem[] = [
+      {
+        kind: 'assistant',
+        seq: 1,
+        reasoning: [],
+        toolCalls: [{ callId: 'c1', toolId: 'graph.graph_stats', input: {}, status: 'succeeded' }],
+        text: '',
+      },
+    ];
+    const { container } = render(<RunTranscript items={bare} />);
+    expect(container.querySelector('pre')).toBeNull();
+  });
+
   it('tells a person who cannot decide who can', () => {
     render(<RunTranscript items={waiting} />);
     expect(
