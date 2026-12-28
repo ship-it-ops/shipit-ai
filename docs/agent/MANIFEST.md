@@ -5,7 +5,7 @@
 
 ## Unfinished work
 
-- [agents-milestone-3a-approvals](status/agents-milestone-3a-approvals.md) — Build docs/superpowers/plans/2026-12-26-agents-approvals.md (11 tasks) subagent-driven on agents-approvals; a PR only when the owner asks
+- [agents-milestone-3a-approvals](status/agents-milestone-3a-approvals.md) — Milestone 3a is built, reviewed and checked by hand on agents-approvals; next is a pull request when the owner asks, then the 3b and 3c plans
 
 ## Instructions
 
