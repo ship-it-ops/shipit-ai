@@ -19,8 +19,6 @@ import { getSourceReliability } from '@shipit-ai/shared';
 import type { Neo4jService } from './neo4j-service.js';
 import type { SchemaService } from './schema-service.js';
 
-const MANUAL_RELIABILITY = getSourceReliability('manual').reliability;
-
 /**
  * Sanitize a relationship type for safe interpolation into Cypher (the only
  * place a `:TYPE` is not bindable as a parameter). Mirrors core-writer's
@@ -145,7 +143,12 @@ export interface AddRelationInput {
   to: string;
   type: string;
   properties?: Record<string, unknown>;
+  /** Who is recorded as the editor (an email, or `agent:<id>`). */
   actor: string;
+  /** The edge's `_source`, written as given: `manual:<email>` or `agent:<id>`. */
+  source: string;
+  /** The agent run the edit belongs to, recorded in the audit event. */
+  runId?: string | null;
 }
 
 export interface DeleteRelationInput {
@@ -153,6 +156,9 @@ export interface DeleteRelationInput {
   to: string;
   type: string;
   actor: string;
+  runId?: string | null;
+  /** When set, only an edge whose `_manual_actor` equals it can be removed. */
+  ownedBy?: string;
 }
 
 export interface AddRelationResult {
@@ -175,7 +181,8 @@ export class RelationEditService {
    * edge. A pre-existing connector edge of the same type is left UNTOUCHED.
    */
   async addRelation(input: AddRelationInput): Promise<AddRelationResult> {
-    const { from, to, type, actor } = input;
+    const { from, to, type, actor, source } = input;
+    const runId = input.runId ?? null;
     const properties = input.properties ?? {};
 
     // Validate the RAW type against the live schema BEFORE sanitizing — never
@@ -203,7 +210,6 @@ export class RelationEditService {
     // verbatim schema key, so it is alphanumeric/underscore by construction.
     const safeType = sanitizeLabel(type);
     const now = new Date().toISOString();
-    const source = `manual:${actor}`;
 
     return this.neo4j.runInWriteTransaction(async (tx) => {
       // Endpoint existence + label constraints in one read so a missing node and
@@ -238,7 +244,15 @@ export class RelationEditService {
                        r += $properties
          RETURN r._manual_actor IS NOT NULL AS isManual,
                 (r._ingested_at = $now AND r._manual_actor = $actor) AS justCreated`,
-        { from, to, source, actor, confidence: MANUAL_RELIABILITY, now, properties },
+        {
+          from,
+          to,
+          source,
+          actor,
+          confidence: getSourceReliability(source).reliability,
+          now,
+          properties,
+        },
       );
 
       const record = result.records[0];
@@ -247,7 +261,7 @@ export class RelationEditService {
 
       if (justCreated) {
         // The edge was created by this MERGE. Audit it.
-        await this.recordEvent(tx, { kind: 'relation_added', actor, from, to, type });
+        await this.recordEvent(tx, { kind: 'relation_added', actor, runId, from, to, type });
         return { created: true };
       }
 
@@ -270,11 +284,14 @@ export class RelationEditService {
    * Returns true when a manual edge was deleted, false when nothing matched.
    */
   async deleteRelation(input: DeleteRelationInput): Promise<boolean> {
-    const { from, to, type, actor } = input;
+    const { from, to, type, actor, ownedBy } = input;
+    const runId = input.runId ?? null;
 
     // Validate raw type before interpolating (same allow-list as addRelation).
     this.requireSchemaRelType(type);
     const safeType = sanitizeLabel(type);
+    // A caller limited to its own edges only sees edges it added.
+    const ownedClause = ownedBy === undefined ? '' : ' AND r._manual_actor = $ownedBy';
 
     return this.neo4j.runInWriteTransaction(async (tx) => {
       // Inspect every edge of this type between the endpoints. We never delete a
@@ -284,14 +301,16 @@ export class RelationEditService {
       const probe = await tx.run(
         `MATCH (from {id: $from})-[r:${safeType}]->(to {id: $to})
          RETURN count(r) AS total,
-                count(CASE WHEN r._manual_actor IS NOT NULL THEN 1 END) AS manual`,
-        { from, to },
+                count(CASE WHEN r._manual_actor IS NOT NULL${ownedClause} THEN 1 END) AS manual`,
+        { from, to, ownedBy: ownedBy ?? null },
       );
       const probeRec = probe.records[0];
       const total = toInt(probeRec?.get('total'));
       const manual = toInt(probeRec?.get('manual'));
 
       if (manual === 0) {
+        // Edges the caller does not own are not its to see or remove.
+        if (ownedBy !== undefined) return false;
         if (total > 0) {
           // A matching edge exists but it's connector-owned → refuse.
           throw new RelationEditConflictError(
@@ -305,11 +324,11 @@ export class RelationEditService {
       // Hard-delete only the manual edge(s) — positive provenance marker.
       await tx.run(
         `MATCH (from {id: $from})-[r:${safeType}]->(to {id: $to})
-         WHERE r._manual_actor IS NOT NULL
+         WHERE r._manual_actor IS NOT NULL${ownedClause}
          DELETE r`,
-        { from, to },
+        { from, to, ownedBy: ownedBy ?? null },
       );
-      await this.recordEvent(tx, { kind: 'relation_removed', actor, from, to, type });
+      await this.recordEvent(tx, { kind: 'relation_removed', actor, runId, from, to, type });
       return true;
     });
   }
@@ -457,6 +476,7 @@ export class RelationEditService {
     e: {
       kind: 'relation_added' | 'relation_removed';
       actor: string;
+      runId: string | null;
       from: string;
       to: string;
       type: string;
@@ -469,7 +489,7 @@ export class RelationEditService {
        CREATE (e:GraphEditEvent {
          id: $id, kind: $kind, actor: $actor,
          from_id: $from, to_id: $to, relation_type: $type,
-         ts: datetime()
+         run_id: $runId, ts: datetime()
        })
        CREATE (e)-[:EDITS]->(n)`,
       {
@@ -479,6 +499,7 @@ export class RelationEditService {
         from: e.from,
         to: e.to,
         type: e.type,
+        runId: e.runId,
       },
     );
   }

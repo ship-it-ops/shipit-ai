@@ -7,6 +7,7 @@
 // Only tools marked for agents are listed: graph_query runs a caller-written
 // Cypher string and is withheld from agents (see the tool metadata).
 import type { FastifyPluginAsync } from 'fastify';
+import { GRAPH_WRITE_TOOLS } from '@shipit-ai/agents';
 import { MCP_TOOLS } from '@shipit-ai/mcp-server/metadata';
 import { requireCapability } from '../middleware/require-auth.js';
 
@@ -19,13 +20,26 @@ export interface ToolInfo {
   source: 'builtin' | 'connection' | 'agent';
 }
 
-const BUILTIN: ToolInfo[] = MCP_TOOLS.filter((tool) => tool.agents).map((tool) => ({
-  id: `${tool.service}.${tool.name}`,
+const toInfo = (tool: {
+  id: string;
+  service: string;
+  effect: ToolInfo['effect'];
+  description: string;
+}): ToolInfo => ({
+  id: tool.id,
   service: tool.service,
   effect: tool.effect,
   description: tool.description,
   source: 'builtin',
-}));
+});
+
+// The write tools follow the read tools; the runner executes them through this API.
+const BUILTIN: ToolInfo[] = [
+  ...MCP_TOOLS.filter((tool) => tool.agents).map((tool) =>
+    toInfo({ ...tool, id: `${tool.service}.${tool.name}` }),
+  ),
+  ...GRAPH_WRITE_TOOLS.map(toInfo),
+];
 
 const toolsRoutes: FastifyPluginAsync = async (server) => {
   server.get('/', { preHandler: requireCapability('agents:read') }, async () => ({

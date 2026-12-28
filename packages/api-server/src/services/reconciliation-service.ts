@@ -367,7 +367,7 @@ export class ReconciliationService {
   }
 
   /**
-   * Migrate the loser's human-attestation claims (`manual:*` / `verified:*`) onto
+   * Migrate the loser's override claims (`manual:*` / `verified:*` / `agent:*`) onto
    * the survivor, inside `tx`. Without this, a node carrying a manual override that
    * loses an identity merge would have that override silently dropped — the
    * survivor is the visible node, but the override lives on the soft-deleted loser.
@@ -376,11 +376,11 @@ export class ReconciliationService {
    * each node's write lock), so a concurrent connector resync serializes behind
    * this merge rather than racing it.
    *
-   * ONLY human attestations migrate: connector claims (github/datadog/…) are
+   * ONLY override claims migrate (a person's `manual:`/`verified:` and an agent's `agent:`): connector claims (github/datadog/…) are
    * re-derived on the next resync of the survivor and would just be stale noise.
    * `verified:*` migrates alongside `manual:*` — both are irreplaceable human input
    * resolved by the same MANUAL_OVERRIDE_FIRST winner, so dropping verified would
-   * be the same durability bug one rung up.
+   * be the same durability bug one rung up. An agent's claim is carried the same way.
    *
    * Merge is by the codebase's claim identity `(source, source_id, property_key)`
    * (mirrors ClaimResolver.mergeClaims): a loser claim whose triple already exists
@@ -400,12 +400,12 @@ export class ReconciliationService {
     const survivorLocked = await loadClaimsLocked(tx, survivor);
     if (!loserLocked || !survivorLocked) return []; // a node vanished mid-merge — nothing to migrate
 
-    const humanClaims = loserLocked.claims.filter((c) => isHumanAttestation(c));
-    if (humanClaims.length === 0) return [];
+    const overrideClaims = loserLocked.claims.filter((c) => isOverrideClaim(c));
+    if (overrideClaims.length === 0) return [];
 
-    const merged = mergeClaimsByIdentity(survivorLocked.claims, humanClaims);
+    const merged = mergeClaimsByIdentity(survivorLocked.claims, overrideClaims);
     // Only write when migration actually added a claim — avoids a needless rev bump
-    // and `_claims` rewrite when the survivor already holds every human claim.
+    // and `_claims` rewrite when the survivor already holds every override claim.
     if (merged.length === survivorLocked.claims.length) return [];
     await writeClaims(tx, survivor, merged);
     // mergeClaimsByIdentity keeps the survivor's claims first then appends the new
@@ -550,10 +550,10 @@ function pairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
-/** A human-authored attestation claim (`manual:<actor>` or `verified:<actor>`). */
-function isHumanAttestation(claim: PropertyClaim): boolean {
+/** A claim that overrides connectors: `manual:`, `verified:` or an agent's `agent:`. */
+function isOverrideClaim(claim: PropertyClaim): boolean {
   const key = sourceKey(claim.source);
-  return key === 'manual' || key === 'verified';
+  return key === 'manual' || key === 'verified' || key === 'agent';
 }
 
 /** The identity triple that uniquely keys a claim within a node's `_claims`. */

@@ -1,7 +1,7 @@
 'use client';
 
-// The Activity page (/ai/activity): every agent's runs, newest first, whatever
-// started them.
+// The Runs tab of Activity (/ai/activity): every agent's runs, newest first,
+// whatever started them. The page's header and tabs are ActivityView's.
 import { useState } from 'react';
 import Link from 'next/link';
 import { Banner, Button, DataTable, EmptyState, Select, Spinner } from '@ship-it-ui/ui';
@@ -43,14 +43,8 @@ export function RunsList() {
   if (runs.data && !loading && !runs.isFetching && offset > lastOffset) setOffset(lastOffset);
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-6 p-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-text text-[22px] font-semibold tracking-tight">Activity</h1>
-          <p className="text-text-muted mt-1 text-[13px]">
-            Every agent&apos;s runs, newest first. Open one for its transcript.
-          </p>
-        </div>
+    <div className="flex flex-col gap-6">
+      <div className="flex justify-end">
         <Select
           aria-label="Status"
           value={status}
@@ -61,7 +55,7 @@ export function RunsList() {
             setOffset(0);
           }}
         />
-      </header>
+      </div>
 
       {runs.isPending && <Spinner label="Loading runs" />}
       {runs.isError && (
@@ -117,6 +111,7 @@ export function RunsList() {
           ]}
           emptyState={
             <EmptyState
+              titleAs="h2"
               icon={<IconGlyph name="activity" />}
               title={filtered ? 'No runs with this status' : 'No runs yet'}
               description={

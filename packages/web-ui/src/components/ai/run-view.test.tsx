@@ -5,6 +5,7 @@ import { renderWithQuery } from '@/test/render-with-query';
 import {
   AgentApiError,
   cancelRun,
+  decideApproval,
   getAgent,
   getRun,
   getRunMessages,
@@ -19,6 +20,7 @@ import { RunView } from './run-view';
 vi.mock('@/lib/agents-api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/agents-api')>()),
   cancelRun: vi.fn(),
+  decideApproval: vi.fn(),
   getAgent: vi.fn(),
   getRun: vi.fn(),
   getRunMessages: vi.fn(),
@@ -129,6 +131,8 @@ const CALL = {
   output: { owners: ['payments'] },
   outputTruncated: false,
   error: null,
+  approvalId: null,
+  approval: null,
   startedAt: '2026-10-04T10:00:02.000Z',
   finishedAt: '2026-10-04T10:00:02.120Z',
 } as ToolCall;
@@ -239,6 +243,73 @@ describe('RunView', () => {
     expect(screen.getByText('After run')).toBeInTheDocument();
     expect(screen.getByText('After another run')).toBeInTheDocument();
     expect(screen.queryByText('Started by')).not.toBeInTheDocument();
+  });
+
+  it('shows a waiting run’s banner on the run page', async () => {
+    vi.mocked(getRun).mockResolvedValue({
+      ...RUN,
+      status: 'waiting_approval',
+      finishedAt: null,
+    });
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: MESSAGES.slice(0, 2),
+      toolCalls: [{ ...CALL, status: 'pending', approvalId: 'ap1' }],
+    });
+    view();
+    expect(
+      await screen.findByText('This run is waiting for a person to approve a tool call.'),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText('Waiting for an admin or the agent’s author to approve.'),
+    ).toBeInTheDocument();
+  });
+
+  it('lets an approver decide from the run page, then refetches', async () => {
+    user = { ...user, capabilities: ['agents:read', 'approvals:decide'] };
+    vi.mocked(getRun).mockResolvedValue({ ...RUN, status: 'waiting_approval', finishedAt: null });
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: MESSAGES.slice(0, 2),
+      toolCalls: [{ ...CALL, status: 'pending', approvalId: 'ap1' }],
+    });
+    vi.mocked(decideApproval).mockResolvedValue({ approval: {} as never });
+    view();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(decideApproval).toHaveBeenCalledWith('ap1', 'approve');
+    await waitFor(() => expect(vi.mocked(getRunMessages).mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('lets the agent’s author decide', async () => {
+    vi.mocked(getAgent).mockResolvedValue({
+      id: 'a1',
+      name: 'Graph assistant',
+      createdBy: 'ada@example.com',
+    } as Agent);
+    vi.mocked(getRun).mockResolvedValue({ ...RUN, status: 'waiting_approval', finishedAt: null });
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: MESSAGES.slice(0, 2),
+      toolCalls: [{ ...CALL, status: 'pending', approvalId: 'ap1' }],
+    });
+    view();
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  it('offers no decision to the agent’s author without agents:run', async () => {
+    user = { ...user, capabilities: ['agents:read'] };
+    vi.mocked(getAgent).mockResolvedValue({
+      id: 'a1',
+      name: 'Graph assistant',
+      createdBy: 'ada@example.com',
+    } as Agent);
+    vi.mocked(getRun).mockResolvedValue({ ...RUN, status: 'waiting_approval', finishedAt: null });
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: MESSAGES.slice(0, 2),
+      toolCalls: [{ ...CALL, status: 'pending', approvalId: 'ap1' }],
+    });
+    view();
+    expect(
+      await screen.findByText('Waiting for an admin or the agent’s author to approve.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
   it('says so when the run does not exist', async () => {

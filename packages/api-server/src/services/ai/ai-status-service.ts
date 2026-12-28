@@ -84,7 +84,7 @@ export class AiStatusService {
       ? pass('key', 'The platform key is set.')
       : fail(
           'key',
-          'SHIPIT_AGENT_PLATFORM_KEY is not set, or is not 32 bytes of base64. Webhook triggers need it.',
+          'SHIPIT_AGENT_PLATFORM_KEY is not set, or is not 32 bytes of base64. Webhook triggers and graph edits by agents need it.',
         );
     return { ...check, optional: true };
   }

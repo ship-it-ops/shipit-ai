@@ -3,11 +3,13 @@ import {
   AgentApiError,
   archiveAgent,
   cancelRun,
+  decideApproval,
   deleteTrigger,
   fetchAiStatus,
   getAgent,
   getRunMessages,
   listAgents,
+  listApprovals,
   listRuns,
   publishAgent,
   rotateTriggerSecret,
@@ -193,6 +195,27 @@ describe('agents API client', () => {
     await cancelRun('r1');
     expect(lastCall().url).toMatch(/\/api\/runs\/r1\/cancel$/);
     expect(lastCall().init.method).toBe('POST');
+  });
+
+  it('sends a decision to the API', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ approval: { id: 'ap1', status: 'denied' } }));
+    await decideApproval('ap1', 'deny', 'not now');
+    expect(lastCall().url).toMatch(/\/api\/approvals\/ap1\/decision$/);
+    expect(lastCall().init.method).toBe('POST');
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({
+      decision: 'deny',
+      reason: 'not now',
+    });
+
+    vi.mocked(fetch).mockResolvedValue(json({ approval: { id: 'ap1', status: 'approved' } }));
+    await decideApproval('ap1', 'approve');
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ decision: 'approve' });
+  });
+
+  it('lists approvals with a status and a page', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ items: [], total: 0 }));
+    await listApprovals({ status: 'pending', limit: 20, offset: 40 });
+    expect(lastCall().url).toMatch(/\/api\/approvals\?status=pending&limit=20&offset=40$/);
   });
 
   it('sends If-Match with a trigger update, delete and secret replacement', async () => {

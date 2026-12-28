@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { PropertyClaim } from '../index.js';
-import { pickManualOverride } from '../index.js';
+import {
+  pickManualOverride,
+  resolutionCandidates,
+  sourceRank,
+  SOURCE_PRIORITY_ORDER,
+} from '../index.js';
 
 function claim(over: Partial<PropertyClaim>): PropertyClaim {
   return {
@@ -61,5 +66,48 @@ describe('pickManualOverride (shared deterministic resolver)', () => {
     // 'manual:aaa@x' < 'manual:zzz@x' lexicographically → A wins, both orders.
     expect(pickManualOverride([a, z])!.value).toBe('A');
     expect(pickManualOverride([z, a])!.value).toBe('A');
+  });
+});
+
+describe('agent claims', () => {
+  it('ranks an agent claim after manual and before every connector', () => {
+    expect(sourceRank('manual:alice@x')).toBeLessThan(sourceRank('agent:a1'));
+    for (const connector of SOURCE_PRIORITY_ORDER.filter(
+      (s) => s !== 'verified' && s !== 'manual' && s !== 'agent',
+    )) {
+      expect(sourceRank('agent:a1')).toBeLessThan(sourceRank(connector));
+    }
+    expect(sourceRank('verified:bob@x')).toBeLessThan(sourceRank('agent:a1'));
+  });
+
+  it('lets a manual claim beat an agent claim, and an agent claim beat a connector', () => {
+    const agent = claim({
+      source: 'agent:a1',
+      value: 'A',
+      ingested_at: '2026-12-01T00:00:00.000Z',
+    });
+    const manual = claim({ source: 'manual:alice@x', value: 'M' });
+    const github = claim({ source: 'github', value: 'G' });
+    expect(pickManualOverride([agent, manual, github])!.value).toBe('M');
+    expect(pickManualOverride([github, agent])!.value).toBe('A');
+  });
+});
+
+describe('resolutionCandidates (a person’s claim always wins over an agent’s)', () => {
+  const agent = claim({ source: 'agent:a1', value: 'A', ingested_at: '2026-12-01T00:00:00.000Z' });
+  const github = claim({ source: 'github', value: 'G' });
+
+  it('drops agent claims when a manual claim is present', () => {
+    const manual = claim({ source: 'manual:alice@x', value: 'M' });
+    expect(resolutionCandidates([agent, manual, github])).toEqual([manual, github]);
+  });
+
+  it('drops agent claims when a verified claim is present', () => {
+    const verified = claim({ source: 'verified:bob@x', value: 'V' });
+    expect(resolutionCandidates([verified, agent])).toEqual([verified]);
+  });
+
+  it('keeps agent claims when no person has a claim on the property', () => {
+    expect(resolutionCandidates([github, agent])).toEqual([github, agent]);
   });
 });

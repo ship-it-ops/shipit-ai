@@ -207,6 +207,11 @@ ai:
     maxTokens: 400000
     timeoutSeconds: 900
     dailyTokens: 4000000
+  runner:
+    # The api-server as the agent-runner reaches it. The graph write tools call
+    # it as the agent; empty (the default) leaves them out. Needs
+    # SHIPIT_AGENT_PLATFORM_KEY too.
+    apiUrl: ${SHIPIT_INTERNAL_API_URL:-}
 
 # Knowledge layer: ingested text from Slack, Confluence, Jira and GitHub,
 # indexed in the same Postgres as the agent platform (needs pgvector). Shares

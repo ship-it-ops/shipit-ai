@@ -135,7 +135,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
           tools: true,
         },
       ],
-      runner: { concurrency: 4 },
+      runner: { concurrency: 4, apiUrl: '' },
       limits: {
         maxSteps: 25,
         maxTokens: 400_000,
@@ -145,6 +145,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
         chatIdleMinutes: 60,
       },
       triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
+      approvals: { ttlHours: 24 },
     },
     knowledge: {
       enabled: true,

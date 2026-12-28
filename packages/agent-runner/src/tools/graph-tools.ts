@@ -8,7 +8,7 @@ import {
   type GraphToolConfig,
   type Neo4jClient,
 } from '@shipit-ai/mcp-server/tools';
-import type { RunnerTool } from './runner-tool.js';
+import { parseWith, type RunnerTool } from './runner-tool.js';
 
 /**
  * The graph tools a model may be offered: those the MCP metadata marks
@@ -44,16 +44,7 @@ export function toRunnerTool(tool: GraphReadTool): RunnerTool {
       effectConfirmed: true,
       enabled: true,
     },
-    parse(input) {
-      const result = modelSchema.safeParse(input ?? {});
-      if (result.success) return { ok: true, value: result.data as Record<string, unknown> };
-      return {
-        ok: false,
-        message: result.error.issues
-          .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
-          .join('; '),
-      };
-    },
+    parse: parseWith(modelSchema),
     execute: async (input) => unwrap(await tool.run(input)),
   };
 }

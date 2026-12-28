@@ -5,7 +5,7 @@
 // POST /api/claims/review/resolve                  -> accept/reject a queued re-review
 // GET  /api/conflicts                              -> entities with active property conflicts
 // Write paths capture the acting user (Phase 3 RBAC will gate them).
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { ClaimService } from '../services/claim-service.js';
 import { VerificationService } from '../services/verification-service.js';
 import {
@@ -44,6 +44,28 @@ export function actorOf(request: { ctx: { user: { email: string } } }): string {
   return request.ctx.user.email;
 }
 
+/**
+ * Who is editing: a person (`manual:<email>`) or an agent (`agent:<agentId>`,
+ * own edges only). The agent's principal id is `agent:<agentId>`.
+ */
+export function editorOf(request: FastifyRequest): {
+  actor: string;
+  source: string;
+  runId: string | null;
+  ownEdgesOnly: boolean;
+} {
+  const user = request.ctx.user;
+  if (user.provider === 'agent') {
+    return { actor: user.id, source: user.id, runId: user.runId ?? null, ownEdgesOnly: true };
+  }
+  return {
+    actor: user.email,
+    source: `manual:${user.email}`,
+    runId: null,
+    ownEdgesOnly: false,
+  };
+}
+
 // Per-route rate limits on top of the global limiter (server.ts). CodeQL's
 // js/missing-rate-limiting heuristic flags authorization handlers that lack a
 // route-local limiter; these also write/read the graph and shouldn't be
@@ -70,14 +92,51 @@ export function manualWriteRateKey(request: FastifyRequest): string {
   return id;
 }
 
+// Automation (an MCP token or an agent) gets the tighter budget.
+export function manualWriteRateMax(request: FastifyRequest): number {
+  const provider = request.ctx.user.provider;
+  return provider === 'mcp-token' || provider === 'agent'
+    ? MANUAL_WRITE_TOKEN_MAX
+    : MANUAL_WRITE_HUMAN_MAX;
+}
+
 const MANUAL_WRITE_RATE_LIMIT = {
   rateLimit: {
-    max: (request: FastifyRequest) =>
-      request.ctx.user.provider === 'mcp-token' ? MANUAL_WRITE_TOKEN_MAX : MANUAL_WRITE_HUMAN_MAX,
+    max: manualWriteRateMax,
     timeWindow: '1 minute',
     keyGenerator: manualWriteRateKey,
+    // Counted once require-auth (a global preHandler) has set request.ctx: at
+    // the plugin's default onRequest every request would still be the system
+    // context and share one budget.
+    hook: 'preHandler' as const,
   },
 };
+
+/**
+ * The per-address count of the manual-write routes, run at `onRequest`, before sign-in
+ * is checked, so every request counts, signed in or not. A route with a limiter of its
+ * own (MANUAL_WRITE_RATE_LIMIT, per principal) does not get the global per-address
+ * limiter, so this hook counts each request against the same per-address budget the
+ * global limiter keeps for every other route. It is applied here rather than as a
+ * second limiter hook because the rate-limit plugin runs one of its own hooks per
+ * request.
+ */
+function perAddressLimit(
+  server: FastifyInstance,
+): (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | void> {
+  const check = server.createRateLimit();
+  return async (request, reply) => {
+    const limit = await check(request);
+    if (limit.isAllowed || !limit.isExceeded) return undefined;
+    reply.header('retry-after', limit.ttlInSeconds);
+    return reply.status(429).send({
+      error: {
+        code: 'TOO_MANY_REQUESTS',
+        message: `Rate limit exceeded, retry in ${limit.ttlInSeconds} seconds.`,
+      },
+    });
+  };
+}
 
 // Map a ManualEditService error to its HTTP response per the T2 contract:
 //   ManualEditValidationError (INVALID_VALUE_TYPE) → 400
@@ -113,15 +172,19 @@ const requireManualWriteEnabled = async (
   return undefined;
 };
 
-// Every manual-write route shares the same gate ladder: requireAuth (global
-// preHandler) → graph:write capability → kill-switch. The owning service is
-// decorated only when Neo4j is wired (same gate these plugins register behind),
-// so each plugin's 503 guard is defensive.
-const manualWriteGate = [requireCapability('graph:write'), requireManualWriteEnabled];
+// Every manual-write route shares the same gate ladder: the per-address count
+// (onRequest) → requireAuth (global preHandler) → graph:write capability →
+// kill-switch → the per-principal manual-write rate limit. The owning service is decorated only when Neo4j is wired (same gate
+// these plugins register behind), so each plugin's 503 guard is defensive.
+// A new list for each route: the rate-limit plugin appends that route's own
+// limiter to the list, and a shared list would hand every route the first
+// route's limiter.
+const manualWriteGate = () => [requireCapability('graph:write'), requireManualWriteEnabled];
 
 const claimsRoutes: FastifyPluginAsync = async (server) => {
   const service = new ClaimService(server.neo4jService, server.schemaService);
   const verification = new VerificationService(server.neo4jService);
+  const addressLimit = perAddressLimit(server);
 
   const requireManualEditService = (reply: FastifyReply): ManualEditService | null => {
     if (!server.manualEditService) {
@@ -149,6 +212,12 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { entityId: string; propertyKey: string; action: 'accept' | 'reject' };
   }>('/review/resolve', { config: WRITE_RATE_LIMIT }, async (request, reply) => {
+    // Review decisions are a person's, like verification.
+    if (request.ctx.user.provider === 'agent') {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Review decisions are made by a person.' },
+      });
+    }
     const { entityId, propertyKey, action } = request.body;
     if (action !== 'accept' && action !== 'reject') {
       return reply.status(400).send({
@@ -168,6 +237,13 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
     Params: { entityId: string; propertyKey: string };
     Body: { value: unknown; evidence?: string | null };
   }>('/:entityId/:propertyKey/verify', { config: WRITE_RATE_LIMIT }, async (request, reply) => {
+    // Verification is a person's confirmation of a value; an agent's edits are
+    // its own claims and never stand in for one.
+    if (request.ctx.user.provider === 'agent') {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Verification is done by a person.' },
+      });
+    }
     const entityId = decodeURIComponent(request.params.entityId);
     const propertyKey = decodeURIComponent(request.params.propertyKey);
     try {
@@ -193,19 +269,22 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
     Body: { value: unknown; evidence?: string | null };
   }>(
     '/:entityId/:propertyKey/manual',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireManualEditService(reply);
       if (!svc) return reply;
       const entityId = decodeURIComponent(request.params.entityId);
       const propertyKey = decodeURIComponent(request.params.propertyKey);
+      const editor = editorOf(request);
       try {
         return await svc.setManualClaim({
           entityId,
           propertyKey,
           value: request.body?.value,
           evidence: request.body?.evidence ?? null,
-          actor: actorOf(request),
+          actor: editor.actor,
+          source: editor.source,
+          runId: editor.runId,
         });
       } catch (e) {
         return replyForManualEditError(reply, e);
@@ -221,7 +300,7 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
     Querystring: { actor?: string };
   }>(
     '/:entityId/:propertyKey/manual',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireManualEditService(reply);
       if (!svc) return reply;
@@ -233,8 +312,9 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
       // never silently honored. Absent/empty param = revert the caller's own.
       const requestedActor = request.query.actor?.trim();
       let targetActor: string | undefined;
+      const editor = editorOf(request);
       if (requestedActor) {
-        if (request.ctx.user.role !== 'admin') {
+        if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
           return reply.status(403).send({
             error: {
               code: 'FORBIDDEN',
@@ -249,7 +329,9 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
         return await svc.revertManualClaim({
           entityId,
           propertyKey,
-          actor: actorOf(request),
+          actor: editor.actor,
+          source: editor.source,
+          runId: editor.runId,
           targetActor,
         });
       } catch (e) {
@@ -302,6 +384,7 @@ function replyForRelationEditError(reply: FastifyReply, e: unknown): FastifyRepl
 // provenance marker. Registered near the claim routes (server.ts), behind the
 // same gate ladder + principal-keyed rate limit.
 export const relationsRoutes: FastifyPluginAsync = async (server) => {
+  const addressLimit = perAddressLimit(server);
   const requireRelationEditService = (reply: FastifyReply): RelationEditService | null => {
     if (!server.relationEditService) {
       reply.status(503).send({
@@ -319,7 +402,7 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
     Body: { from?: string; to?: string; type?: string; properties?: Record<string, unknown> };
   }>(
     '/',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireRelationEditService(reply);
       if (!svc) return reply;
@@ -338,12 +421,15 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
       }
       try {
         // actor is ALWAYS the authenticated principal, never client-supplied.
+        const editor = editorOf(request);
         const result = await svc.addRelation({
           from,
           to,
           type,
           properties,
-          actor: actorOf(request),
+          actor: editor.actor,
+          source: editor.source,
+          runId: editor.runId,
         });
         return reply.status(200).send(result);
       } catch (e) {
@@ -356,7 +442,7 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
     Body: { from?: string; to?: string; type?: string };
   }>(
     '/',
-    { config: MANUAL_WRITE_RATE_LIMIT, preHandler: manualWriteGate },
+    { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
     async (request, reply) => {
       const svc = requireRelationEditService(reply);
       if (!svc) return reply;
@@ -374,7 +460,15 @@ export const relationsRoutes: FastifyPluginAsync = async (server) => {
         });
       }
       try {
-        const deleted = await svc.deleteRelation({ from, to, type, actor: actorOf(request) });
+        const editor = editorOf(request);
+        const deleted = await svc.deleteRelation({
+          from,
+          to,
+          type,
+          actor: editor.actor,
+          runId: editor.runId,
+          ownedBy: editor.ownEdgesOnly ? editor.actor : undefined,
+        });
         if (!deleted) {
           // Idempotent: nothing matched. No body on 204.
           return reply.status(204).send();

@@ -14,6 +14,12 @@ import {
   startRun,
   TERMINAL_RUN_STATUSES,
 } from '@/lib/agents-api';
+import {
+  useAgent,
+  useCanDecide,
+  useRefreshAfterDecision,
+  useRunTranscript,
+} from '@/lib/hooks/use-agents';
 import { useRunStream } from '@/lib/hooks/use-run-stream';
 import type { EventSourceFactory } from '@/lib/run-stream';
 import { buildTranscript, type TranscriptItem } from '@/lib/transcript';
@@ -67,9 +73,19 @@ export function AgentChat({
     lastSeq: number;
   } | null>(null);
   const stream = useRunStream(runId, { createEventSource });
-  const transcript = useMemo(() => buildTranscript(stream.messages), [stream.messages]);
-
   const run = stream.run;
+  // The audit records say which calls wait for a person; they follow the
+  // stream's messages and the run's status.
+  const stored = useRunTranscript(runId, `${stream.messages.length}:${run?.status ?? ''}`);
+  const canDecide = useCanDecide(useAgent(agentId).data?.createdBy);
+  // The run's status comes from the stream, which sends a `run` event when a
+  // decision lets the run go on; a decision only needs the records reloaded.
+  const refreshAfterDecision = useRefreshAfterDecision(runId);
+  const transcript = useMemo(
+    () => buildTranscript(stream.messages, stored.data?.toolCalls ?? []),
+    [stream.messages, stored.data],
+  );
+
   const finished = run !== null && TERMINAL_RUN_STATUSES.has(run.status);
   // The API stores a follow-up and re-queues the run without telling the
   // stream, so until the stream's copy of the run is as new as the queued one
@@ -92,7 +108,10 @@ export function AgentChat({
     followUpPending ||
     (runId !== null &&
       stream.state !== 'error' &&
-      (run === null || run.status === 'queued' || run.status === 'running'));
+      (run === null ||
+        run.status === 'queued' ||
+        run.status === 'running' ||
+        run.status === 'waiting_approval'));
 
   const submit = async (input: string) => {
     // AskBar submits on ⌘↵ even while its button is disabled.
@@ -151,6 +170,8 @@ export function AgentChat({
         streaming={working}
         userInitial={userInitial}
         emptyText={emptyText}
+        canDecide={canDecide}
+        onDecided={refreshAfterDecision}
       />
 
       {run?.status === 'failed' && (

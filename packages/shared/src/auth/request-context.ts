@@ -13,7 +13,7 @@
 // 'setup' is synthesized by the api-server's require-auth middleware for
 // the allow-listed routes served during first-run setup mode — it never
 // comes from an IdP and never outlives a setup-mode process.
-export type AuthProvider = 'oidc' | 'github' | 'dev-fallback' | 'mcp-token' | 'setup';
+export type AuthProvider = 'oidc' | 'github' | 'dev-fallback' | 'mcp-token' | 'setup' | 'agent';
 
 export type AuthRole = 'admin' | 'member';
 
@@ -25,6 +25,8 @@ export interface AuthPrincipal {
   provider: AuthProvider;
   role: AuthRole;
   capabilities: ReadonlyArray<string>;
+  /** Set for provider 'agent': the run the agent is acting in. */
+  runId?: string;
 }
 
 export interface RequestContext {

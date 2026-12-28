@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { AgentStore } from '../agent-store.js';
+import { ApprovalStore } from '../approval-store.js';
 import type { AgentDefinition } from '../definition.js';
 import { runMigrations } from '../migrate.js';
 import {
@@ -11,6 +12,7 @@ import {
   type CreateRunInput,
   type StoredMessage,
 } from '../run-store.js';
+import { hashToolInput } from '../tool-input-hash.js';
 import {
   createTestDatabase,
   DATABASE_TEST_URL,
@@ -212,6 +214,9 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
       runs.finish(run.id, { status: 'succeeded', output: null }, 'worker-a'),
     ).rejects.toBeInstanceOf(RunLeaseLostError);
     await expect(runs.waitForInput(run.id, 'worker-a')).rejects.toBeInstanceOf(RunLeaseLostError);
+    await expect(runs.waitForApproval(run.id, 'worker-a')).rejects.toBeInstanceOf(
+      RunLeaseLostError,
+    );
     expect((await runs.listMessages(run.id)).map((m) => m.seq)).toEqual([0]);
     // The holder's writes go through.
     expect(
@@ -305,6 +310,86 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     expect(await runs.requeueStaleQueued(0)).toEqual([]);
   });
 
+  const askFor = (runId: string) => {
+    const input = { entity: 'payments-api', team: 'payments' };
+    return {
+      runId,
+      callId: 'call_a',
+      messageSeq: 1,
+      toolId: 'graph.set_owner',
+      service: 'graph',
+      effect: 'write' as const,
+      policy: 'ask' as const,
+      decision: 'ask' as const,
+      status: 'pending' as const,
+      input,
+      inputHash: hashToolInput(input),
+    };
+  };
+  const openApproval = (runId: string) =>
+    new ApprovalStore(database.db).open(
+      askFor(runId),
+      { summary: 'graph.set_owner payments-api', ttlHours: 24 },
+      'worker-a',
+    );
+  const leaseOf = async (id: string) =>
+    (
+      await database.db.query<{ lease_owner: string | null; lease_expires_at: Date | null }>(
+        'SELECT lease_owner, lease_expires_at FROM runs WHERE id = $1',
+        [id],
+      )
+    ).rows[0];
+
+  it('parks a run to wait for approval, or cancels it if asked meanwhile', async () => {
+    const run = await make();
+    await runs.claim(run.id, 'worker-a', 60);
+    await openApproval(run.id);
+    const parked = await runs.waitForApproval(run.id, 'worker-a');
+    expect(parked).toMatchObject({ status: 'waiting_approval', finishedAt: null });
+    // Parked, the run holds no worker, and none can take it until it is resumed.
+    expect(await leaseOf(run.id)).toEqual({ lease_owner: null, lease_expires_at: null });
+    expect(await runs.claim(run.id, 'worker-b', 60)).toBeNull();
+
+    // The loop opened this approval before it saw the cancel request.
+    const asked = await make();
+    await runs.claim(asked.id, 'worker-a', 60);
+    await runs.requestCancel(asked.id);
+    const { approval } = await openApproval(asked.id);
+    const cancelled = await runs.waitForApproval(asked.id, 'worker-a');
+    expect(cancelled).toMatchObject({ status: 'cancelled', cancelRequested: true });
+    expect(cancelled!.finishedAt).not.toBeNull();
+    expect(await leaseOf(asked.id)).toEqual({ lease_owner: null, lease_expires_at: null });
+    // Nothing would ever decide it now.
+    expect((await new ApprovalStore(database.db).get(approval.id))!.status).toBe('expired');
+    expect((await runs.listToolCalls(asked.id))[0]).toMatchObject({
+      status: 'expired',
+      error: { code: 'APPROVAL_EXPIRED' },
+    });
+  });
+
+  // A decision can land between the loop opening an approval and parking the
+  // run. It does not resume a run that is still running, so parking it then
+  // would leave it waiting for good.
+  it('does not park a run whose approvals were all decided meanwhile', async () => {
+    const run = await make();
+    await runs.claim(run.id, 'worker-a', 60);
+    const { approval } = await openApproval(run.id);
+    const decided = await new ApprovalStore(database.db).decide(approval.id, {
+      decision: 'approve',
+      actor: 'admin@example.com',
+    });
+    expect(decided.resumed).toBe(false);
+
+    const before = await runs.get(run.id);
+    const after = await runs.waitForApproval(run.id, 'worker-a');
+    expect(after).toEqual(before);
+    expect(after).toMatchObject({ status: 'running' });
+    expect(await runs.renewLease(run.id, 'worker-a', 60)).toEqual({
+      held: true,
+      cancelRequested: false,
+    });
+  });
+
   it('refuses a message for a run that is not waiting for one', async () => {
     const run = await make({ mode: 'chat' });
     await expect(runs.addUserMessage(run.id, userMessage('x'))).rejects.toBeInstanceOf(
@@ -370,6 +455,67 @@ describe.skipIf(!DATABASE_TEST_URL)('RunStore — Postgres integration', () => {
     expect(finished).toMatchObject({ status: 'succeeded', output: { owners: ['team-a'] } });
     expect(finished.finishedAt).not.toBeNull();
     expect((await runs.listToolCalls(run.id)).map((c) => c.callId)).toEqual(['call_1']);
+  });
+
+  it('keeps a pending call unfinished', async () => {
+    const run = await make();
+    const pending = await runs.startToolCall({
+      runId: run.id,
+      callId: 'call_p',
+      messageSeq: 1,
+      toolId: 'gh.comment',
+      service: 'gh',
+      effect: 'write',
+      policy: 'ask',
+      decision: 'ask',
+      status: 'pending',
+      input: { body: 'hi' },
+    });
+    expect(pending).toMatchObject({ status: 'pending', finishedAt: null });
+    expect(pending.startedAt).not.toBeNull();
+  });
+
+  it('keeps the first input hash when a pending call is started again', async () => {
+    const run = await make();
+    const call = {
+      runId: run.id,
+      callId: 'call_r',
+      messageSeq: 1,
+      toolId: 'gh.comment',
+      service: 'gh',
+      effect: 'write' as const,
+      policy: 'ask' as const,
+      decision: 'ask' as const,
+      status: 'pending' as const,
+      input: { body: 'hi' },
+    };
+    const first = await runs.startToolCall({ ...call, inputHash: 'a'.repeat(64) });
+    const again = await runs.startToolCall({ ...call, inputHash: 'b'.repeat(64) });
+    expect(again.id).toBe(first.id);
+    expect(again.inputHash).toBe('a'.repeat(64));
+  });
+
+  it('stores the input hash of a call', async () => {
+    const run = await make();
+    const base = {
+      runId: run.id,
+      messageSeq: 1,
+      toolId: 'graph.find_owners',
+      service: 'graph',
+      effect: 'read' as const,
+      policy: 'allow' as const,
+      decision: 'allow' as const,
+      status: 'executing' as const,
+      input: { entity: 'payments-api' },
+    };
+    const hashed = await runs.startToolCall({
+      ...base,
+      callId: 'call_h',
+      inputHash: 'a'.repeat(64),
+    });
+    expect(hashed).toMatchObject({ inputHash: 'a'.repeat(64), approvalId: null });
+    const plain = await runs.startToolCall({ ...base, callId: 'call_n' });
+    expect(plain.inputHash).toBeNull();
   });
 
   const writeCall = (runId: string) => ({

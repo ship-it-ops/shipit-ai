@@ -767,8 +767,11 @@ const aiConfigSchema = z.object({
     .object({
       // Runs one runner works on at once.
       concurrency: z.number().int().positive().default(4),
+      // The api-server's base URL as the runner reaches it. The graph write
+      // tools call the API there; empty leaves them out.
+      apiUrl: z.string().default(''),
     })
-    .default({ concurrency: 4 }),
+    .default({ concurrency: 4, apiUrl: '' }),
   // Instance ceilings. An agent's own limits may be lower, never higher.
   limits: z
     .object({
@@ -792,6 +795,14 @@ const aiConfigSchema = z.object({
       maxChainDepth: z.number().int().positive().default(10),
     })
     .default({ maxRunsPerHour: 60, maxChainDepth: 10 }),
+  // Tool calls a person must approve before they run.
+  approvals: z
+    .object({
+      // An approval nobody decides in this many hours expires, and the model
+      // is told so. Postgres takes it as an integer number of hours.
+      ttlHours: z.number().int().positive().default(24),
+    })
+    .default({ ttlHours: 24 }),
 });
 export type AiConfig = z.infer<typeof aiConfigSchema>;
 export type AiModelConfig = z.infer<typeof aiModelSchema>;
@@ -1099,9 +1110,10 @@ const baseConfigSchema = z.object({
     vertex: { project: '', location: 'global' },
     models: [],
     defaultModel: '',
-    runner: { concurrency: 4 },
+    runner: { concurrency: 4, apiUrl: '' },
     limits: AI_LIMIT_DEFAULTS,
     triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
+    approvals: { ttlHours: 24 },
   }),
   knowledge: knowledgeConfigSchema.default({
     enabled: true,

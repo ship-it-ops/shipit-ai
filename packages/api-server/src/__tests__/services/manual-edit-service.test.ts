@@ -6,7 +6,7 @@ import {
   ManualEditValidationError,
   ManualEditNotFoundError,
 } from '../../services/manual-edit-service.js';
-import { ClaimService } from '../../services/claim-service.js';
+import { ClaimService, pickByStrategy } from '../../services/claim-service.js';
 
 const MANUAL_RELIABILITY = getSourceReliability('manual').reliability;
 
@@ -114,6 +114,7 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'payments-api',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     const manual = storedClaims().find((c) => c.source === 'manual:alice@x');
@@ -134,6 +135,7 @@ describe('ManualEditService', () => {
       value: 'payments-api',
       evidence: 'renamed in JIRA-123',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.evidence).toBe(
       'renamed in JIRA-123',
@@ -147,12 +149,14 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'v1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await service.setManualClaim({
       entityId: ID,
       propertyKey: 'name',
       value: 'v2',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     const manuals = storedClaims().filter((c) => c.source === 'manual:alice@x');
@@ -167,8 +171,15 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'a',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
-    await service.setManualClaim({ entityId: ID, propertyKey: 'name', value: 'b', actor: 'bob@x' });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'b',
+      actor: 'bob@x',
+      source: 'manual:bob@x',
+    });
     expect(storedClaims().filter((c) => c.source.startsWith('manual:'))).toHaveLength(2);
   });
 
@@ -181,6 +192,7 @@ describe('ManualEditService', () => {
         propertyKey: 'name',
         value: 42 as any,
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditValidationError', code: 'INVALID_VALUE_TYPE' });
     // nothing written
@@ -199,6 +211,7 @@ describe('ManualEditService', () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         evidence: { url: 'http://x' } as any,
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditValidationError', code: 'INVALID_VALUE_TYPE' });
     // nothing written
@@ -213,6 +226,7 @@ describe('ManualEditService', () => {
       value: 'payments-api',
       evidence: null,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.evidence).toBeNull();
   });
@@ -224,6 +238,7 @@ describe('ManualEditService', () => {
         propertyKey: 'name',
         value: 'x',
         actor: 'alice@x',
+        source: 'manual:alice@x',
       }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'ENTITY_NOT_FOUND' });
   });
@@ -236,6 +251,7 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'payments-api',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     const ev = fake.events.find((e) => e.kind === 'manual_set')!;
     expect(ev).toBeDefined();
@@ -252,22 +268,134 @@ describe('ManualEditService', () => {
       propertyKey: 'name',
       value: 'override',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(
-      (await service.revertManualClaim({ entityId: ID, propertyKey: 'name', actor: 'alice@x' }))
-        .property.effective_value,
+      (
+        await service.revertManualClaim({
+          entityId: ID,
+          propertyKey: 'name',
+          actor: 'alice@x',
+          source: 'manual:alice@x',
+        })
+      ).property.effective_value,
     ).toBe('api');
     expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(false);
     expect(fake.events.some((e) => e.kind === 'manual_revert')).toBe(true);
   });
 
+  it('writes an agent’s claim under its own source and records its run in the audit', async () => {
+    fake.seed(ID, 'Repository', [claim({ ingested_at: '2026-01-01T00:00:00.000Z' })]);
+    const res = await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent-name',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    const agentClaim = storedClaims().find((c) => c.source === 'agent:a1');
+    expect(agentClaim).toBeDefined();
+    expect(agentClaim!.value).toBe('agent-name');
+    expect(storedClaims().some((c) => c.source.startsWith('manual:'))).toBe(false);
+    expect(res.property.effective_value).toBe('agent-name');
+    // An agent's claim is stored at the agent source's own confidence, below a person's.
+    expect(agentClaim!.confidence).toBe(getSourceReliability('agent').reliability);
+    expect(agentClaim!.confidence).toBeLessThan(MANUAL_RELIABILITY);
+    const ev = fake.events.find((e) => e.kind === 'manual_set')!;
+    expect(ev.actor).toBe('agent:a1');
+    expect(ev.runId).toBe('run-7');
+  });
+
+  it('keeps a person’s older claim ahead of a newer agent claim on a highest-confidence property', async () => {
+    const schema = {
+      getSchema: () => ({
+        node_types: {
+          Repository: { properties: { name: { resolution_strategy: 'HIGHEST_CONFIDENCE' } } },
+        },
+      }),
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    claims = new ClaimService(fake as any, schema as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    service = new ManualEditService(fake as any, claims as any, schema as any);
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    // The agent's claim must be strictly newer than the person's.
+    await new Promise((r) => setTimeout(r, 5));
+    const res = await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(res.property.effective_value).toBe('person');
+    expect(storedClaims().find((c) => c.source === 'manual:alice@x')!.confidence).toBe(
+      MANUAL_RELIABILITY,
+    );
+  });
+
+  it('reverts only the agent’s own claim', async () => {
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(storedClaims().some((c) => c.source === 'agent:a1')).toBe(true);
+    const res = await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+    });
+    expect(storedClaims().some((c) => c.source === 'agent:a1')).toBe(false);
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+    expect(res.property.effective_value).toBe('person');
+    // An agent with no claim of its own finds nothing to remove.
+    await expect(
+      service.revertManualClaim({
+        entityId: ID,
+        propertyKey: 'name',
+        actor: 'agent:a2',
+        source: 'agent:a2',
+      }),
+    ).rejects.toMatchObject({ code: 'NO_MANUAL_CLAIM' });
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+  });
+
   it('revert with targetActor removes another actor manual claim (admin)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
-    await service.setManualClaim({ entityId: ID, propertyKey: 'name', value: 'b', actor: 'bob@x' });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'b',
+      actor: 'bob@x',
+      source: 'manual:bob@x',
+    });
     await service.revertManualClaim({
       entityId: ID,
       propertyKey: 'name',
       actor: 'admin@x',
+      source: 'manual:admin@x',
       targetActor: 'bob@x',
     });
     expect(storedClaims().some((c) => c.source === 'manual:bob@x')).toBe(false);
@@ -276,13 +404,23 @@ describe('ManualEditService', () => {
   it('revert with no matching manual claim throws ManualEditNotFoundError (idempotent 204)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
     await expect(
-      service.revertManualClaim({ entityId: ID, propertyKey: 'name', actor: 'alice@x' }),
+      service.revertManualClaim({
+        entityId: ID,
+        propertyKey: 'name',
+        actor: 'alice@x',
+        source: 'manual:alice@x',
+      }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'NO_MANUAL_CLAIM' });
   });
 
   it('revert on a missing node throws ManualEditNotFoundError ENTITY_NOT_FOUND', async () => {
     await expect(
-      service.revertManualClaim({ entityId: 'shipit://nope', propertyKey: 'name', actor: 'a' }),
+      service.revertManualClaim({
+        entityId: 'shipit://nope',
+        propertyKey: 'name',
+        actor: 'a',
+        source: 'manual:a',
+      }),
     ).rejects.toMatchObject({ name: 'ManualEditNotFoundError', code: 'ENTITY_NOT_FOUND' });
   });
 });
@@ -332,5 +470,58 @@ describe('ManualEditService deterministic tie-break', () => {
     const bv = b!.properties.find((p) => p.property_key === 'name')!.effective_value;
     expect(av).toBe('bob'); // freshest wins
     expect(av).toBe(bv); // and it's stable across array order
+  });
+});
+
+// The read path applies the same rule as core-writer's resolver: whatever a property's
+// strategy and however old the person's claim, an agent's claim never becomes effective
+// over a person's.
+describe('pickByStrategy: a person’s claim and an agent’s claim', () => {
+  const now = new Date('2026-06-01T00:00:00Z');
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const agentAt = new Date(now.getTime() - 60 * 60 * 1000);
+  const strategies = [
+    'LATEST_TIMESTAMP',
+    'HIGHEST_CONFIDENCE',
+    'MANUAL_OVERRIDE_FIRST',
+    'AUTHORITATIVE_ORDER',
+  ] as const;
+
+  for (const strategy of strategies) {
+    for (const weeksOlder of [1, 10]) {
+      it(`${strategy}: the person’s value wins when their claim is ${weeksOlder} week(s) older`, () => {
+        const person = claim({
+          value: 'person',
+          source: 'manual:alice@x',
+          confidence: MANUAL_RELIABILITY,
+          ingested_at: new Date(agentAt.getTime() - weeksOlder * WEEK_MS).toISOString(),
+        });
+        const agent = claim({
+          value: 'agent',
+          source: 'agent:a1',
+          confidence: getSourceReliability('agent').reliability,
+          ingested_at: agentAt.toISOString(),
+        });
+        const res = pickByStrategy([person, agent], strategy, now);
+        expect(res.effective).toBe('person');
+        expect(res.winner).toBe(person);
+      });
+    }
+  }
+
+  it('without a person’s claim, an agent claim still beats a lower-confidence connector', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'kubernetes',
+      confidence: 0.85,
+      ingested_at: agentAt.toISOString(),
+    });
+    const agent = claim({
+      value: 'agent',
+      source: 'agent:a1',
+      confidence: getSourceReliability('agent').reliability,
+      ingested_at: agentAt.toISOString(),
+    });
+    expect(pickByStrategy([connector, agent], 'HIGHEST_CONFIDENCE', now).effective).toBe('agent');
   });
 });

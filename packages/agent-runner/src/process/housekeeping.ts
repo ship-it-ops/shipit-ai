@@ -1,11 +1,17 @@
 // Periodic work outside any one run: the heartbeat GET /ai/status reads, and a
 // sweep that recovers runs whose worker died or whose job was lost, stops runs
-// that make no progress, and closes idle chats.
+// that make no progress, closes idle chats, and expires approvals nobody decided.
 import type { Redis } from 'ioredis';
-import { RUNNER_HEARTBEAT_KEY, type RunEvent, type RunStore } from '@shipit-ai/agents';
+import {
+  RUNNER_HEARTBEAT_KEY,
+  type ApprovalStore,
+  type RunEvent,
+  type RunStore,
+} from '@shipit-ai/agents';
 
 export interface HousekeepingOptions {
   runs: RunStore;
+  approvals: Pick<ApprovalStore, 'expireDue'>;
   redis: Redis;
   queue: { enqueue(runId: string): Promise<void> };
   publish: (event: RunEvent) => void;
@@ -60,6 +66,12 @@ export class Housekeeping {
       for (const id of await runs.failStalled()) this.opts.publish({ runId: id, status: 'failed' });
       for (const id of await runs.closeIdleChats(this.opts.chatIdleMinutes)) {
         this.opts.publish({ runId: id, status: 'succeeded' });
+      }
+      // A run parked on approvals that expired goes back to the model, which
+      // is told no one decided.
+      for (const id of await this.opts.approvals.expireDue()) {
+        await this.opts.queue.enqueue(id);
+        this.opts.publish({ runId: id, status: 'queued' });
       }
     } catch (err) {
       this.log(`sweep failed: ${(err as Error).message}`);

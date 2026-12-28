@@ -6,6 +6,7 @@ import {
   randomBytes,
   type KeyObject,
 } from 'node:crypto';
+import { parsePlatformKey } from './platform-key.js';
 
 /** The variable operations deliver the root key in. */
 export const PLATFORM_KEY_ENV = 'SHIPIT_AGENT_PLATFORM_KEY';
@@ -39,15 +40,8 @@ export class SecretBox {
 
   /** null when the value is unset, is not base64, or is not exactly 32 bytes. */
   static fromBase64Key(key: string | undefined): SecretBox | null {
-    if (!key) return null;
-    const bytes = Buffer.from(key, 'base64');
-    if (bytes.length !== KEY_BYTES) return null;
-    // Buffer.from skips what it cannot decode, so only a round trip proves the input was base64.
-    const canonical = bytes.toString('base64');
-    // '=' only ever appears as trailing padding, so the part before it is the unpadded spelling.
-    const unpadded = canonical.split('=')[0];
-    if (key !== canonical && key !== unpadded) return null;
-    return new SecretBox(bytes);
+    const rootKey = parsePlatformKey(key);
+    return rootKey ? new SecretBox(rootKey) : null;
   }
 
   seal(plaintext: string): Buffer {

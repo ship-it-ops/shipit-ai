@@ -3,7 +3,18 @@ import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderWithQuery } from '@/test/render-with-query';
-import { AgentApiError, cancelRun, sendRunMessage, startRun, type Run } from '@/lib/agents-api';
+import {
+  AgentApiError,
+  cancelRun,
+  decideApproval,
+  getAgent,
+  getRunMessages,
+  sendRunMessage,
+  startRun,
+  type Agent,
+  type Run,
+  type ToolCall,
+} from '@/lib/agents-api';
 import type { EventSourceLike } from '@/lib/run-stream';
 import { AgentChat } from './agent-chat';
 
@@ -12,6 +23,15 @@ vi.mock('@/lib/agents-api', async (importOriginal) => ({
   startRun: vi.fn(),
   sendRunMessage: vi.fn(),
   cancelRun: vi.fn(),
+  decideApproval: vi.fn(),
+  getAgent: vi.fn(),
+  getRunMessages: vi.fn(),
+}));
+
+let user = { capabilities: ['agents:read'], email: 'ada@example.com' };
+vi.mock('@/lib/current-user', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/current-user')>()),
+  useCurrentUser: () => user,
 }));
 
 class FakeEventSource implements EventSourceLike {
@@ -73,6 +93,9 @@ describe('AgentChat', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     FakeEventSource.last = null;
+    user = { capabilities: ['agents:read'], email: 'ada@example.com' };
+    vi.mocked(getAgent).mockResolvedValue({ id: 'a1', createdBy: 'someone@example.com' } as Agent);
+    vi.mocked(getRunMessages).mockResolvedValue({ messages: [], toolCalls: [] });
   });
 
   it('starts a chat run with the first question and shows the answer as it arrives', async () => {
@@ -237,5 +260,99 @@ describe('AgentChat', () => {
       'href',
       '/ai/runs/r1',
     );
+  });
+
+  it('holds the chat while the run waits for approval, keeping Stop', async () => {
+    vi.mocked(startRun).mockResolvedValue(run({}));
+    user = { capabilities: ['agents:read', 'approvals:decide'], email: 'ada@example.com' };
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: [],
+      toolCalls: [
+        {
+          id: 'tc1',
+          runId: 'r1',
+          callId: 'c1',
+          toolId: 'github.create_issue',
+          status: 'pending',
+          approvalId: 'ap1',
+          input: {},
+        } as unknown as ToolCall,
+      ],
+    });
+    setup();
+    await ask('open an issue');
+    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+    const source = FakeEventSource.last!;
+    source.emit('message', userMsg(0, 'open an issue'));
+    source.emit('message', {
+      runId: 'r1',
+      seq: 1,
+      role: 'assistant',
+      content: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'c1',
+            toolName: 'github__create_issue',
+            input: {},
+          },
+        ],
+      },
+      createdAt: '',
+    });
+    source.emit('run', run({ status: 'waiting_approval' }));
+    await userEvent.type(screen.getByRole('textbox'), 'more');
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  it('goes on once the stream reports the run running after an approval', async () => {
+    vi.mocked(startRun).mockResolvedValue(run({}));
+    vi.mocked(decideApproval).mockResolvedValue({ approval: {} as never });
+    user = { capabilities: ['agents:read', 'approvals:decide'], email: 'ada@example.com' };
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: [],
+      toolCalls: [
+        {
+          id: 'tc1',
+          runId: 'r1',
+          callId: 'c1',
+          toolId: 'github.create_issue',
+          status: 'pending',
+          approvalId: 'ap1',
+          input: {},
+        } as unknown as ToolCall,
+      ],
+    });
+    setup();
+    await ask('open an issue');
+    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+    const source = FakeEventSource.last!;
+    source.emit('message', userMsg(0, 'open an issue'));
+    source.emit('message', {
+      runId: 'r1',
+      seq: 1,
+      role: 'assistant',
+      content: {
+        role: 'assistant',
+        content: [
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'github__create_issue', input: {} },
+        ],
+      },
+      createdAt: '',
+    });
+    source.emit('run', run({ status: 'waiting_approval' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(decideApproval).toHaveBeenCalledWith('ap1', 'approve');
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled();
+
+    source.emit('run', run({ status: 'running' }));
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeDisabled(); // still working
+    source.emit('message', answer(2, 'Done.'));
+    source.emit('run', run({ status: 'waiting_input' }));
+    await userEvent.type(screen.getByRole('textbox'), 'thanks');
+    expect(screen.getByRole('button', { name: /^ask$/i })).toBeEnabled();
   });
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fetchAiStatus, listApprovals } from '@/lib/agents-api';
 import { Sidebar, NAV_GROUPS } from './sidebar';
 
 // Controllable pathname so active-link behaviour can be exercised per test.
@@ -11,8 +12,19 @@ vi.mock('next/navigation', () => ({
 }));
 
 // Controllable identity so we can exercise the admin-only Settings nav item.
-const { mockUser } = vi.hoisted(() => ({ mockUser: { role: 'admin' } }));
-vi.mock('@/lib/current-user', () => ({ useCurrentUser: () => mockUser }));
+const { mockUser } = vi.hoisted(() => ({
+  mockUser: { role: 'admin', capabilities: ['*'] as string[] },
+}));
+vi.mock('@/lib/current-user', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/current-user')>()),
+  useCurrentUser: () => mockUser,
+}));
+
+vi.mock('@/lib/agents-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/agents-api')>()),
+  fetchAiStatus: vi.fn(),
+  listApprovals: vi.fn(),
+}));
 
 // The Sidebar polls `/api/reconciliation/stats` to surface the pending-merge
 // count as a badge. Stub the fetch so tests don't hit the network and don't
@@ -33,7 +45,16 @@ function renderWithQueryClient(ui: React.ReactNode) {
 describe('Sidebar', () => {
   beforeEach(() => {
     mockUser.role = 'admin';
+    mockUser.capabilities = ['*'];
     mockPath.value = '/explore';
+    vi.mocked(fetchAiStatus).mockReset();
+    vi.mocked(fetchAiStatus).mockResolvedValue({
+      available: true,
+      definitionsAvailable: true,
+      checks: [],
+    } as never);
+    vi.mocked(listApprovals).mockReset();
+    vi.mocked(listApprovals).mockResolvedValue({ items: [], total: 0 });
   });
 
   it('renders all top-level nav items', () => {
@@ -134,6 +155,41 @@ describe('Sidebar', () => {
     expect(screen.getByRole('link', { name: /activity/i }).getAttribute('aria-current')).toBe(
       'page',
     );
+  });
+
+  it('shows the pending count on Activity', async () => {
+    vi.mocked(listApprovals).mockResolvedValue({ items: [], total: 4 });
+    renderWithQueryClient(<Sidebar />);
+    await vi.waitFor(() =>
+      expect(screen.getByRole('link', { name: /activity/i })).toHaveTextContent('4'),
+    );
+    expect(listApprovals).toHaveBeenCalledWith({ status: 'pending', limit: 1 });
+  });
+
+  it('shows no count when nothing is pending', async () => {
+    renderWithQueryClient(<Sidebar />);
+    await vi.waitFor(() => expect(listApprovals).toHaveBeenCalled());
+    expect(screen.getByRole('link', { name: /activity/i })).not.toHaveTextContent(/\d/);
+  });
+
+  it('does not ask for approvals without agents:read', async () => {
+    mockUser.role = 'member';
+    mockUser.capabilities = [];
+    renderWithQueryClient(<Sidebar />);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fetchAiStatus).not.toHaveBeenCalled();
+    expect(listApprovals).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for approvals while agent definitions are unavailable', async () => {
+    vi.mocked(fetchAiStatus).mockResolvedValue({
+      available: false,
+      definitionsAvailable: false,
+      checks: [],
+    } as never);
+    renderWithQueryClient(<Sidebar />);
+    await vi.waitFor(() => expect(fetchAiStatus).toHaveBeenCalled());
+    expect(listApprovals).not.toHaveBeenCalled();
   });
 
   it('marks only the pages that are still placeholders as Soon', () => {

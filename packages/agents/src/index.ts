@@ -52,9 +52,15 @@ export type {
   RunWritePolicy,
   StartToolCallInput,
   StoredMessage,
+  ToolCallApproval,
   ToolCallRecord,
   ToolCallStatus,
+  ToolCallView,
 } from './run-store.js';
+export { ApprovalNotFoundError, ApprovalNotPendingError, ApprovalStore } from './approval-store.js';
+export type { ApprovalRecord, ApprovalStatus, ApprovalView } from './approval-store.js';
+export { hashToolInput } from './tool-input-hash.js';
+export { GRAPH_WRITE_TOOLS } from './graph-write-tools.js';
 export { resolveTools } from './tools.js';
 export type { ResolvedTool, ToolDescriptor } from './tools.js';
 export {
@@ -96,6 +102,8 @@ export type {
   WebhookConfig,
 } from './trigger.js';
 export { PLATFORM_KEY_ENV, SecretBox, SecretBoxError } from './secret-box.js';
+export { parsePlatformKey } from './platform-key.js';
+export { RUN_TOKEN_PREFIX, RunTokens } from './run-token.js';
 export {
   TriggerNotFoundError,
   TriggerStore,

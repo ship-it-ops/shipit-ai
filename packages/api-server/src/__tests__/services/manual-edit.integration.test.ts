@@ -240,6 +240,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     expect(res.property.effective_value).toBe('1');
@@ -258,6 +259,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(await effectiveTier(idFor('s2'))).toBe('1');
 
@@ -265,12 +267,67 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       entityId: idFor('s2'),
       propertyKey: PROP,
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     expect(res.property.effective_value).toBe('3'); // fell back to the connector
 
     const { claims } = await readClaims(idFor('s2'));
     expect(claims.map((c) => c.source)).toEqual(['github']);
     expect(await effectiveTier(idFor('s2'))).toBe('3');
+  });
+
+  // --- 2b. agent claims ------------------------------------------------------
+  it("writes an agent's claim under its own source and records its run in the audit", async () => {
+    await seed('s2g', [connectorClaim('3')]);
+
+    const res = await manual.setManualClaim({
+      entityId: idFor('s2g'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    expect(res.property.effective_value).toBe('2');
+
+    const { claims } = await readClaims(idFor('s2g'));
+    expect(claims.map((c) => c.source).sort()).toEqual(['agent:a1', 'github']);
+    const events = await graphEditEvents(idFor('s2g'), 'manual_set');
+    expect(events).toHaveLength(1);
+    expect(events[0].actor).toBe('agent:a1');
+    expect(events[0].run_id).toBe('run-7');
+  });
+
+  it("reverts only the agent's own claim", async () => {
+    await seed('s2h', [connectorClaim('3')]);
+    await manual.setManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      value: '1',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await manual.setManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    // A person's claim outranks the agent's.
+    expect(await effectiveTier(idFor('s2h'))).toBe('1');
+
+    await manual.revertManualClaim({
+      entityId: idFor('s2h'),
+      propertyKey: PROP,
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+    const { claims } = await readClaims(idFor('s2h'));
+    expect(claims.map((c) => c.source).sort()).toEqual(['github', 'manual:alice@x']);
+    expect(await effectiveTier(idFor('s2h'))).toBe('1');
   });
 
   // --- 3. THE BLOCKER: _claims_rev CAS interleave through the api-server path -
@@ -290,6 +347,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'bob@x',
+      source: 'manual:bob@x',
     });
     expect((await readClaims(idFor('s3'))).claimsRev).toBe(2);
 
@@ -320,12 +378,14 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await manual.setManualClaim({
       entityId: idFor('s4'),
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // Exactly one manual:alice claim for this property — the second replaced the first.
@@ -350,12 +410,14 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: 'alice-val',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
     await manual.setManualClaim({
       entityId: idFor('s5'),
       propertyKey: PROP,
       value: 'bob-val',
       actor: 'bob@x',
+      source: 'manual:bob@x',
     });
 
     // Both manual claims coexist; the resolved winner must be stable across reads.
@@ -382,6 +444,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // The audit node exists in the graph...
@@ -414,6 +477,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: '1',
       actor: 'alice@x',
+      source: 'manual:alice@x',
     });
 
     // A connector resync brings a NEWER, DIFFERENT value than the manual override.
@@ -454,6 +518,29 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
     expect(after2).toHaveLength(1);
   });
 
+  it("does not list an agent's edit as drift against a person's claim", async () => {
+    await seed('s7g', [connectorClaim('3')]);
+    await manual.setManualClaim({
+      entityId: idFor('s7g'),
+      propertyKey: PROP,
+      value: '1',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await manual.setManualClaim({
+      entityId: idFor('s7g'),
+      propertyKey: PROP,
+      value: '2',
+      actor: 'agent:a1',
+      source: 'agent:a1',
+      runId: 'run-7',
+    });
+
+    const queue = await verification.listReviewQueue(500);
+    expect(queue.some((r) => r.entityId === idFor('s7g'))).toBe(false);
+    expect(await graphEditEvents(idFor('s7g'), 'contradicted')).toHaveLength(0);
+  });
+
   // --- 8. reconciliation merge migration -------------------------------------
   it('8. merging a node holding a manual override onto a survivor migrates the override and re-points the EDITS edge', async () => {
     // Loser holds the manual override; survivor is the tier-1 record so pickSurvivor
@@ -472,6 +559,7 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
       propertyKey: PROP,
       value: 'human-only',
       actor: 'carol@x',
+      source: 'manual:carol@x',
     });
 
     // The loser's manual_set GraphEditEvent currently EDITS the loser.

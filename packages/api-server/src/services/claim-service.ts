@@ -13,6 +13,7 @@ import {
   sourceRank,
   weeksSince,
   pickManualOverride,
+  resolutionCandidates,
   DEFAULT_CONFIDENCE_TUNING,
 } from '@shipit-ai/shared';
 import type { Neo4jService } from './neo4j-service.js';
@@ -22,11 +23,14 @@ import type { SchemaService } from './schema-service.js';
 // value with the EXACT same resolution the read path applies (not a naive
 // "highest claim"), satisfying the audit's prior_value contract.
 export function pickByStrategy(
-  claims: PropertyClaim[],
+  allClaims: PropertyClaim[],
   strategy: ResolutionStrategy,
   now: Date,
 ): { winner: PropertyClaim | null; effective: unknown } {
-  if (claims.length === 0) return { winner: null, effective: null };
+  if (allClaims.length === 0) return { winner: null, effective: null };
+  // A person's claim always wins over an agent's: the strategy picks among the
+  // candidates the shared rule leaves, as core-writer's resolveClaims does.
+  const claims = resolutionCandidates(allClaims);
 
   if (strategy === 'MANUAL_OVERRIDE_FIRST') {
     // Human attestation wins: `verified:<user>` outranks `manual:<user>`.

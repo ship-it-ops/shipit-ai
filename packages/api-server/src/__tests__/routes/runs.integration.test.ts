@@ -7,7 +7,9 @@ import type { FastifyInstance } from 'fastify';
 import type { Config } from '@shipit-ai/shared';
 import {
   AgentStore,
+  ApprovalStore,
   RunStore,
+  hashToolInput,
   type AgentDefinition,
   type AgentRecord,
   type RunRecord,
@@ -298,6 +300,50 @@ describe.skipIf(!DATABASE_TEST_URL)('runs routes — Postgres integration', () =
         url: `/api/runs/${run.id}/messages?afterSeq=0`,
       });
       expect(later.json().messages.map((m: { seq: number }) => m.seq)).toEqual([1]);
+    });
+
+    it('returns each tool call with who decided its approval', async () => {
+      const agent = await publishedAgent();
+      const run = (await start(agent.id, { input: 'one' })).json() as RunRecord;
+      await runs.claim(run.id, 'w', 60);
+      const approvals = new ApprovalStore(database.db);
+      const input = { entity: 'payments-api' };
+      const { approval } = await approvals.open(
+        {
+          runId: run.id,
+          callId: 'call_1',
+          messageSeq: 1,
+          toolId: 'graph.set_owner',
+          service: 'graph',
+          effect: 'write',
+          policy: 'ask',
+          decision: 'ask',
+          status: 'pending',
+          input,
+          inputHash: hashToolInput(input),
+        },
+        { summary: 'graph.set_owner payments-api', ttlHours: 24 },
+        'w',
+      );
+      await approvals.decide(approval.id, {
+        decision: 'deny',
+        actor: 'alice@example.com',
+        reason: 'Not this one.',
+      });
+      const res = await server.inject({ method: 'GET', url: `/api/runs/${run.id}/messages` });
+      expect(res.json().toolCalls).toEqual([
+        expect.objectContaining({
+          callId: 'call_1',
+          status: 'denied',
+          approvalId: approval.id,
+          approval: {
+            status: 'denied',
+            decidedBy: 'alice@example.com',
+            decidedAt: expect.any(String),
+            reason: 'Not this one.',
+          },
+        }),
+      ]);
     });
 
     it('takes the next chat message for a waiting run and queues it again', async () => {

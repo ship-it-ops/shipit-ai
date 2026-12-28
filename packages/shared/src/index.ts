@@ -122,6 +122,7 @@ export {
   sourceRank,
   isDerivedFrom,
   pickManualOverride,
+  resolutionCandidates,
 } from './config/source-reliability.js';
 export type { SourceReliabilityEntry } from './config/source-reliability.js';
 

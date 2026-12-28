@@ -30,9 +30,11 @@ import { SettingsService } from './services/settings-service.js';
 import { FeedbackService } from './services/feedback-service.js';
 import {
   AgentStore,
+  ApprovalStore,
   RUN_EVENTS_CHANNEL,
   RunQueue,
   RunStore,
+  RunTokens,
   SecretBox,
   PLATFORM_KEY_ENV,
   TRIGGERS_CHANGED_CHANNEL,
@@ -503,8 +505,11 @@ async function main() {
     });
     runEvents = new RunEventHub(runEventsSubscriber);
   }
-  // null when the key is missing or malformed: only what needs a secret is off.
-  const secretBox = SecretBox.fromBase64Key(process.env[PLATFORM_KEY_ENV]);
+  // null when the key is missing or malformed: only what needs it is off
+  // (webhook triggers, and agents calling the API with run tokens).
+  const platformKey = process.env[PLATFORM_KEY_ENV];
+  const secretBox = SecretBox.fromBase64Key(platformKey);
+  const runTokens = RunTokens.fromBase64Key(platformKey);
   const aiStatus = new AiStatusService({
     config: config.ai,
     db: agentDb,
@@ -605,11 +610,13 @@ async function main() {
     resolved,
     agentStore,
     runStore: agentDb ? new RunStore(agentDb) : undefined,
+    approvalStore: agentDb ? new ApprovalStore(agentDb) : undefined,
     runQueue,
     runEvents,
     triggerStore,
     triggerFirer,
     secretBox,
+    runTokens,
     notifyTriggersChanged,
     aiStatus,
     knowledgeStatus,

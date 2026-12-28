@@ -32,16 +32,32 @@ describe('GET /api/tools', () => {
         source: string;
       }>;
     };
+    // The write tools come after the read tools (see the next test).
     // graph_query is withheld from agents (agents: false in the metadata): a
     // caller-written Cypher string is not a tool an agent should be granted.
     const forAgents = MCP_TOOLS.filter((t) => t.agents);
     expect(forAgents.length).toBe(MCP_TOOLS.length - 1);
-    expect(tools.map((t) => t.id)).toEqual(forAgents.map((t) => `graph.${t.name}`));
+    const reads = tools.slice(0, forAgents.length);
+    expect(reads.map((t) => t.id)).toEqual(forAgents.map((t) => `graph.${t.name}`));
     expect(tools.map((t) => t.id)).not.toContain('graph.graph_query');
     for (const tool of tools) {
-      expect(tool).toMatchObject({ service: 'graph', effect: 'read', source: 'builtin' });
+      expect(tool).toMatchObject({ service: 'graph', source: 'builtin' });
       expect(tool.description.length).toBeGreaterThan(10);
     }
+    for (const tool of reads) expect(tool.effect).toBe('read');
+  });
+
+  it('lists the four graph write tools beside the read tools', async () => {
+    const res = await server.inject({ method: 'GET', url: '/api/tools' });
+    const { tools } = res.json() as { tools: Array<{ id: string; effect: string }> };
+    const reads = MCP_TOOLS.filter((t) => t.agents).length;
+    expect(tools.slice(reads).map((t) => [t.id, t.effect])).toEqual([
+      ['graph.set_property', 'write'],
+      ['graph.revert_property', 'write'],
+      ['graph.add_relation', 'write'],
+      ['graph.remove_relation', 'delete'],
+    ]);
+    expect(tools).toHaveLength(reads + 4);
   });
 
   it('works with no database: the catalog is not stored anywhere', async () => {

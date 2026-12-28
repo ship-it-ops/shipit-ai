@@ -4,15 +4,18 @@
 // last message and does the one thing that state needs:
 //   - a user or tool message: call the model for the next step;
 //   - an assistant message with tool calls: settle those calls (decide, run,
-//     record) and append their results as one tool message;
+//     record) and append their results as one tool message, or, while a call
+//     waits for a person's approval, park the run;
 //   - an assistant message without tool calls: end the run, or the chat turn.
 // Because the decision is made from Postgres every time, resuming after a
 // crash is the same code path as running normally.
 import { randomUUID } from 'node:crypto';
 import {
   RunLeaseLostError,
+  hashToolInput,
   resolveTools,
   type AgentLimits,
+  type ApprovalStore,
   type ResolvedTool,
   type RunErrorCode,
   type RunEvent,
@@ -30,7 +33,7 @@ import {
   stepLimitNote,
   toolResultMessage,
 } from '../model/messages.js';
-import type { RunnerTool } from '../tools/runner-tool.js';
+import type { RunnerTool, ToolContext } from '../tools/runner-tool.js';
 
 export type ProcessOutcome = 'finished' | 'waiting' | 'not_claimed' | 'lease_lost';
 
@@ -51,6 +54,10 @@ export interface AgentLoopOptions {
   ceilings: AgentLimits;
   /** A tool result longer than this, as JSON, is truncated in the model's context. */
   toolResultChars: number;
+  /** Where a call that must ask gets its approval, and where the loop reads the decisions. */
+  approvals: Pick<ApprovalStore, 'open' | 'forRun'>;
+  /** An approval nobody decides in this many hours expires (ai.approvals.ttlHours). */
+  approvalTtlHours: number;
   /** Identifies this worker in run leases. */
   owner: string;
   leaseSeconds?: number;
@@ -73,6 +80,17 @@ interface Offered {
   tool: RunnerTool;
 }
 
+interface ToolResult {
+  callId: string;
+  name: string;
+  output: unknown;
+}
+
+interface ToolError {
+  code: string;
+  message: string;
+}
+
 type AbortReason = 'cancelled' | 'lease_lost';
 
 /** Steps and tokens counted against the limits: the run's, or a chat turn's. */
@@ -85,6 +103,25 @@ interface Usage {
 type Stop = { kind: 'end'; outcome: ProcessOutcome };
 
 const LIVE_CALL: ReadonlySet<ToolCallRecord['status']> = new Set(['pending', 'executing']);
+
+// The longest summary a person is shown for an approval.
+const SUMMARY_CHARS = 300;
+
+const OUTCOME_UNKNOWN: ToolError = {
+  code: 'OUTCOME_UNKNOWN',
+  message:
+    'The runner stopped while this call was running, so it may or may not have taken effect. Check its result before trying again.',
+};
+
+const APPROVAL_MISMATCH: ToolError = {
+  code: 'APPROVAL_MISMATCH',
+  message: 'The input differs from the one a person approved.',
+};
+
+const unknownTool = (name: string): ToolError => ({
+  code: 'UNKNOWN_TOOL',
+  message: `There is no tool named ${name}. Use only the tools you were given.`,
+});
 
 export class AgentLoop implements AgentRuntime {
   private readonly leaseSeconds: number;
@@ -165,7 +202,7 @@ export class AgentLoop implements AgentRuntime {
     // questions, since each step resends the transcript. The daily cap still
     // bounds what a conversation spends.
     const chat = run.mode === 'chat';
-    const clockStart = chat ? this.now() : new Date(run.startedAt ?? Date.now());
+    const clockStart = chat ? this.now() : await this.taskClockStart(run);
     const base = chat ? { steps: run.steps, tokens: run.inputTokens + run.outputTokens } : null;
     const used = (r: RunRecord): Usage => ({
       steps: r.steps - (base?.steps ?? 0),
@@ -178,9 +215,34 @@ export class AgentLoop implements AgentRuntime {
       if (last?.role === 'assistant') {
         const calls = toolCallsOf(last.content);
         if (calls.length > 0) {
-          const results = await this.settleCalls(holder, run, last.seq, calls, offered, signal);
+          const { results, waiting } = await this.settleCalls(
+            holder,
+            run,
+            last.seq,
+            calls,
+            offered,
+            signal,
+          );
           const stopped = this.stopFor(signal);
           if (stopped === 'lease_lost') return 'lease_lost';
+          if (waiting) {
+            // Parking settles a cancel that arrived meanwhile, as for a chat.
+            const parked = await runs.waitForApproval(run.id, holder);
+            // The run ended meanwhile, and no other worker holds it.
+            if (!parked) return 'finished';
+            // Every approval was decided before the run could park, and a
+            // decision does not resume a run that is still running: settle
+            // the step again now.
+            if (parked.status === 'running') continue;
+            if (parked.status === 'cancelled') {
+              this.announceEnd(parked);
+              return 'finished';
+            }
+            this.publish({ runId: run.id, status: 'waiting_approval' });
+            return 'waiting';
+          }
+          // On resume the transcript still ends with the model's calls, so
+          // every result of the step is appended here, together, in call order.
           await this.append(holder, run, [toolResultMessage(results)]);
           continue;
         }
@@ -250,6 +312,20 @@ export class AgentLoop implements AgentRuntime {
     }
   }
 
+  /**
+   * When a task run's time limit counts from: its start, or the last time one
+   * of its approvals was decided or expired, whichever is later. Time spent
+   * waiting for a person does not count, and a crash or a second delivery of
+   * the run does not restart the clock.
+   */
+  private async taskClockStart(run: RunRecord): Promise<Date> {
+    let start = new Date(run.startedAt ?? Date.now()).getTime();
+    for (const approval of await this.opts.approvals.forRun(run.id)) {
+      if (approval.decidedAt) start = Math.max(start, Date.parse(approval.decidedAt));
+    }
+    return new Date(start);
+  }
+
   /** The tools this run may offer, with a warning for each grant it cannot honour. */
   private async offerTools(run: RunRecord, model: AiModelConfig): Promise<Map<string, Offered>> {
     const byId = new Map(this.opts.tools.map((t) => [t.descriptor.id, t]));
@@ -259,23 +335,18 @@ export class AgentLoop implements AgentRuntime {
       run.writePolicy,
     );
     const notes = [...warnings];
-    let allowed = tools.filter((t) => t.policy === 'allow');
-    for (const t of tools.filter((t) => t.policy === 'ask')) {
-      // Approvals arrive with Milestone 3. Until then a tool that must ask is
-      // not offered at all, rather than offered and then refused.
-      notes.push(
-        `${t.id} needs approval before it runs. Approvals are not available yet, so it was not offered.`,
-      );
-    }
-    if (!model.tools && allowed.length > 0) {
+    // Tools granted `allow` and `ask` alike: a call to one that must ask
+    // waits for a person before it runs (settleCalls).
+    let usable = tools;
+    if (!model.tools && usable.length > 0) {
       notes.push(`Model ${model.key} cannot call tools, so none were offered.`);
-      allowed = [];
+      usable = [];
     }
     if (run.definition.output.schema) {
       notes.push('Structured output is not available yet; the run returns text.');
     }
     for (const note of notes) await this.opts.runs.addWarning(run.id, note);
-    return new Map(allowed.map((t) => [t.modelName, { resolved: t, tool: byId.get(t.id)! }]));
+    return new Map(usable.map((t) => [t.modelName, { resolved: t, tool: byId.get(t.id)! }]));
   }
 
   /** Cancel, limits and the daily cap, checked before every model step. */
@@ -381,8 +452,15 @@ export class AgentLoop implements AgentRuntime {
   /**
    * Resolves every call of one model step and returns their results in call
    * order. A call with a finished audit row reuses that row's result (the
-   * runner stopped after recording it). Reads run in parallel; writes and
-   * deletes run one at a time, after the reads.
+   * runner stopped after recording it, a person denied it, or its approval
+   * expired). Reads run in parallel; writes and deletes run one at a time,
+   * after the reads.
+   *
+   * A call to a tool that must ask is recorded `pending` with an approval,
+   * and runs once a person approves it, only with the input they approved.
+   * While any call of the step waits for a decision, `waiting` is true and no
+   * call of the step runs: the run parks, and the step is settled again when
+   * it resumes. Running the others first would run writes out of call order.
    */
   private async settleCalls(
     holder: string,
@@ -391,12 +469,18 @@ export class AgentLoop implements AgentRuntime {
     calls: ToolCallRequest[],
     offered: Map<string, Offered>,
     signal: AbortSignal,
-  ): Promise<Array<{ callId: string; name: string; output: unknown }>> {
-    const { runs } = this.opts;
+  ): Promise<{ results: ToolResult[]; waiting: boolean }> {
+    const { runs, approvals } = this.opts;
+    // The approvals before the calls: a decision that finishes a call (denied,
+    // expired) does it in the same transaction, so a call read afterwards is
+    // never behind its approval.
+    const decisions = new Map((await approvals.forRun(run.id)).map((a) => [a.id, a]));
     const recorded = new Map((await runs.listToolCalls(run.id)).map((c) => [c.callId, c]));
     const outputs: unknown[] = new Array(calls.length);
+    const asks: Array<() => Promise<void>> = [];
     const reads: Array<() => Promise<void>> = [];
     const writes: Array<() => Promise<void>> = [];
+    let waiting = false;
 
     calls.forEach((call, i) => {
       const prior = recorded.get(call.callId);
@@ -405,12 +489,90 @@ export class AgentLoop implements AgentRuntime {
         return;
       }
       const entry = offered.get(call.name);
+      const baseOf = (resolved: ResolvedTool) => ({
+        runId: run.id,
+        callId: call.callId,
+        messageSeq,
+        toolId: resolved.id,
+        service: resolved.service,
+        effect: resolved.effect,
+        policy: resolved.policy,
+        decision: resolved.policy === 'ask' ? ('ask' as const) : ('allow' as const),
+        input: call.input ?? null,
+      });
+      // Ends the call's own row `failed`, without running it.
+      const fail = (row: ToolCallRecord, error: ToolError) => {
+        reads.push(async () => {
+          await runs.finishToolCall(row.id, { status: 'failed', error });
+          outputs[i] = { error };
+        });
+      };
+      const runIt = ({ resolved, tool }: Offered, input: Record<string, unknown>) => {
+        (resolved.effect === 'read' ? reads : writes).push(async () => {
+          outputs[i] = await this.execute(holder, baseOf(resolved), tool, input, {
+            runId: run.id,
+            agentId: run.agentId,
+            signal,
+          });
+        });
+      };
+
+      // A write or delete that was running when the runner stopped is never
+      // repeated (design decision 13): the model is told to check first. The
+      // effect is the stored one, so this holds whatever the runner offers
+      // now, approved or not. The same holds against a worker that is alive
+      // but lost the run: the store starts a call only for the lease holder,
+      // and never starts a write already in flight.
+      if (
+        prior?.status === 'executing' &&
+        (prior.effect === 'write' || prior.effect === 'delete')
+      ) {
+        writes.push(async () => {
+          await runs.finishToolCall(prior.id, {
+            status: 'outcome_unknown',
+            error: OUTCOME_UNKNOWN,
+          });
+          outputs[i] = { error: OUTCOME_UNKNOWN };
+        });
+        return;
+      }
+
+      // A call that has an approval follows it first, whatever the runner
+      // offers now: while the approval is pending the step waits (a pending
+      // approval would otherwise outlive its call and hold the run's next
+      // park), and only an approved call goes on to be checked and run.
+      if (prior?.approvalId) {
+        const approval = decisions.get(prior.approvalId);
+        if (approval?.status === 'pending') {
+          waiting = true;
+          return;
+        }
+        // A denied or expired approval finished its call, which was reused above.
+        if (approval?.status !== 'approved') {
+          throw new Error(
+            `Tool call ${prior.id} is ${prior.status} but its approval is ${approval?.status ?? 'missing'}.`,
+          );
+        }
+        if (!entry) {
+          fail(prior, unknownTool(call.name));
+          return;
+        }
+        const parsed = entry.tool.parse(call.input);
+        if (!parsed.ok) {
+          fail(prior, { code: 'INVALID_INPUT', message: parsed.message });
+          return;
+        }
+        if (hashToolInput(parsed.value) !== approval.inputHash) {
+          fail(prior, APPROVAL_MISMATCH);
+          return;
+        }
+        runIt(entry, parsed.value);
+        return;
+      }
+
       if (!entry) {
         reads.push(async () => {
-          const error = {
-            code: 'UNKNOWN_TOOL',
-            message: `There is no tool named ${call.name}. Use only the tools you were given.`,
-          };
+          const error = unknownTool(call.name);
           await runs.startToolCall(
             {
               runId: run.id,
@@ -432,55 +594,50 @@ export class AgentLoop implements AgentRuntime {
         return;
       }
       const { resolved, tool } = entry;
-      const base = {
-        runId: run.id,
-        callId: call.callId,
-        messageSeq,
-        toolId: resolved.id,
-        service: resolved.service,
-        effect: resolved.effect,
-        policy: resolved.policy,
-        decision: 'allow' as const,
-        input: call.input ?? null,
-      };
-      // A write or delete that was running when the runner stopped is never
-      // repeated (design decision 13): the model is told to check first. The
-      // same holds against a worker that is alive but lost the run: the store
-      // starts a call only for the lease holder, and never starts a write that
-      // already has a row.
-      if (prior?.status === 'executing' && resolved.effect !== 'read') {
-        writes.push(async () => {
-          const error = {
-            code: 'OUTCOME_UNKNOWN',
-            message:
-              'The runner stopped while this call was running, so it may or may not have taken effect. Check its result before trying again.',
-          };
-          await runs.finishToolCall(prior.id, { status: 'outcome_unknown', error });
-          outputs[i] = { error };
-        });
-        return;
-      }
       const parsed = tool.parse(call.input);
       if (!parsed.ok) {
         reads.push(async () => {
           const error = { code: 'INVALID_INPUT', message: parsed.message };
-          await runs.startToolCall({ ...base, status: 'failed', error }, holder);
+          await runs.startToolCall({ ...baseOf(resolved), status: 'failed', error }, holder);
           outputs[i] = { error };
         });
         return;
       }
-      (resolved.effect === 'read' ? reads : writes).push(async () => {
-        outputs[i] = await this.execute(holder, base, tool, parsed.value);
-      });
+      // No approval yet: ask, once, and wait for the decision.
+      if (resolved.policy === 'ask') {
+        asks.push(async () => {
+          await approvals.open(
+            { ...baseOf(resolved), status: 'pending', inputHash: hashToolInput(parsed.value) },
+            {
+              summary: approvalSummary(resolved.id, parsed.value),
+              ttlHours: this.opts.approvalTtlHours,
+            },
+            holder,
+          );
+        });
+        waiting = true;
+        return;
+      }
+      runIt(entry, parsed.value);
     });
 
+    // One at a time, in call order: each takes the run's row lock.
+    for (const task of asks) await task();
+    if (waiting) return { results: [], waiting };
     await Promise.all(reads.map((task) => task()));
     for (const task of writes) {
       // The heartbeat saw the run go to another worker: the rest is theirs.
       if (this.stopFor(signal) === 'lease_lost') break;
       await task();
     }
-    return calls.map((call, i) => ({ callId: call.callId, name: call.name, output: outputs[i] }));
+    return {
+      results: calls.map((call, i) => ({
+        callId: call.callId,
+        name: call.name,
+        output: outputs[i],
+      })),
+      waiting,
+    };
   }
 
   /** Runs one call with its audit row written before and after. */
@@ -489,11 +646,12 @@ export class AgentLoop implements AgentRuntime {
     base: Omit<StartToolCallInput, 'status'>,
     tool: RunnerTool,
     input: Record<string, unknown>,
+    context: ToolContext,
   ): Promise<unknown> {
     const { runs } = this.opts;
     const row = await runs.startToolCall({ ...base, status: 'executing' }, holder);
     try {
-      const output = await tool.execute(input);
+      const output = await tool.execute(input, context);
       const fitted = this.fit(output);
       await runs.finishToolCall(row.id, {
         status: 'succeeded',
@@ -519,10 +677,8 @@ export class AgentLoop implements AgentRuntime {
     const text = JSON.stringify(output ?? null);
     const limit = this.opts.toolResultChars;
     if (text.length <= limit) return { value: output ?? null, truncated: false };
-    // Cut between characters: half of a surrogate pair is not valid jsonb, and
-    // a recorded result is cut the same way on every retry of the run.
-    let content = text.slice(0, limit);
-    if (/[\uD800-\uDBFF]$/.test(content)) content = content.slice(0, -1);
+    // A recorded result is cut the same way on every retry of the run.
+    const content = cutBetweenCharacters(text, limit);
     return {
       value: {
         truncated: true,
@@ -589,6 +745,22 @@ export class AgentLoop implements AgentRuntime {
   private log(message: string): void {
     (this.opts.log ?? console.warn)(message);
   }
+}
+
+/** What a person is asked to approve, in a line: the tool and its input, cut to fit. */
+function approvalSummary(toolId: string, input: unknown): string {
+  const text = `${toolId} ${JSON.stringify(input)}`;
+  if (text.length <= SUMMARY_CHARS) return text;
+  return `${cutBetweenCharacters(text, SUMMARY_CHARS - 1)}…`;
+}
+
+/**
+ * The first `limit` UTF-16 units of `text`, one fewer when the cut would split
+ * a surrogate pair: half of one is not valid jsonb.
+ */
+function cutBetweenCharacters(text: string, limit: number): string {
+  const cut = text.slice(0, limit);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 function isLastStep(spent: Usage, limits: AgentLimits): boolean {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db, SqlClient } from './db.js';
 import type { AgentDefinition, GrantPolicy, ToolEffect } from './definition.js';
+import type { ApprovalStatus } from './approval-store.js';
 
 export const RUN_STATUSES = [
   'queued',
@@ -107,6 +108,22 @@ export interface ToolCallRecord {
   error: unknown;
   startedAt: string | null;
   finishedAt: string | null;
+  /** See hashToolInput; null for a call recorded without one. */
+  inputHash: string | null;
+  approvalId: string | null;
+}
+
+/** The decision on a call that asked a person: what it is, who made it, when and why. */
+export interface ToolCallApproval {
+  status: ApprovalStatus;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reason: string | null;
+}
+
+/** A call as the run view shows it: with its approval's decision, null if it did not ask. */
+export interface ToolCallView extends ToolCallRecord {
+  approval: ToolCallApproval | null;
 }
 
 export interface CreateRunInput {
@@ -139,6 +156,8 @@ export interface StartToolCallInput {
   input: unknown;
   /** Set when the call is decided without running (denied, invalid input). */
   error?: unknown;
+  /** See hashToolInput. */
+  inputHash?: string | null;
 }
 
 export interface ListRunsOptions {
@@ -231,6 +250,15 @@ interface ToolCallRow {
   error: unknown;
   started_at: Date | null;
   finished_at: Date | null;
+  input_hash: string | null;
+  approval_id: string | null;
+}
+
+interface ToolCallViewRow extends ToolCallRow {
+  approval_status: ApprovalStatus | null;
+  approval_decided_by: string | null;
+  approval_decided_at: Date | null;
+  approval_reason: string | null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -303,6 +331,22 @@ function toToolCall(row: ToolCallRow): ToolCallRecord {
     error: row.error,
     startedAt: isoOrNull(row.started_at),
     finishedAt: isoOrNull(row.finished_at),
+    inputHash: row.input_hash,
+    approvalId: row.approval_id,
+  };
+}
+
+function toToolCallView(row: ToolCallViewRow): ToolCallView {
+  return {
+    ...toToolCall(row),
+    approval: row.approval_status
+      ? {
+          status: row.approval_status,
+          decidedBy: row.approval_decided_by,
+          decidedAt: isoOrNull(row.approval_decided_at),
+          reason: row.approval_reason,
+        }
+      : null,
   };
 }
 
@@ -323,6 +367,112 @@ async function insertMessages(
     out.push(toMessage(rows[0]!));
   }
   return out;
+}
+
+/**
+ * The write behind RunStore.startToolCall, on the caller's client, so that
+ * ApprovalStore.open can record a call and its approval in one transaction.
+ * The rules are startToolCall's.
+ */
+export async function insertToolCall(
+  client: SqlClient,
+  input: StartToolCallInput,
+  owner?: string,
+): Promise<ToolCallRecord> {
+  const { rows } = await client.query<ToolCallRow>(
+    `INSERT INTO tool_calls (id, run_id, call_id, message_seq, tool_id, service, effect, policy,
+                             decision, status, input, error, input_hash, started_at, finished_at)
+     SELECT $1::uuid, $2::uuid, $3::text, $4::integer, $5::text, $6::text, $7::text, $8::text,
+            $9::text, $10::text, $11::jsonb, $12::jsonb, $14::text, now(),
+            CASE WHEN $10::text IN ('pending', 'executing') THEN NULL ELSE now() END
+      WHERE $13::text IS NULL
+         OR EXISTS (SELECT 1 FROM runs WHERE id = $2::uuid AND lease_owner = $13::text)
+     ON CONFLICT (run_id, call_id) DO UPDATE
+        SET status = EXCLUDED.status, started_at = now(), finished_at = EXCLUDED.finished_at,
+            error = EXCLUDED.error
+      WHERE tool_calls.status = 'pending'
+         OR (tool_calls.status = 'executing' AND tool_calls.effect = 'read')
+     RETURNING *`,
+    [
+      randomUUID(),
+      input.runId,
+      input.callId,
+      input.messageSeq,
+      input.toolId,
+      input.service,
+      input.effect,
+      input.policy,
+      input.decision,
+      input.status,
+      json(input.input),
+      input.error === undefined ? null : json(input.error),
+      owner ?? null,
+      input.inputHash ?? null,
+    ],
+  );
+  if (!rows[0]) throw new RunLeaseLostError(input.runId);
+  return toToolCall(rows[0]);
+}
+
+/** What the model is told about a call whose approval expired. */
+export const APPROVAL_EXPIRED_ERROR = {
+  code: 'APPROVAL_EXPIRED',
+  message: 'No one decided on this call in time.',
+} as const;
+
+/**
+ * Expires the still-pending approvals of `runIds` (with `overdueOnly`, only
+ * those past `expires_at`) and finishes their calls `expired`. Returns the
+ * ids of the runs that had one.
+ *
+ * The caller holds the row locks of those runs. Every writer of approvals
+ * takes the run first and its approvals second; the opposite order would
+ * deadlock against it.
+ */
+export async function expirePendingApprovals(
+  client: SqlClient,
+  runIds: string[],
+  overdueOnly: boolean,
+): Promise<string[]> {
+  if (runIds.length === 0) return [];
+  const { rows } = await client.query<{ run_id: string }>(
+    `WITH expired AS (
+       UPDATE approvals SET status = 'expired', decided_at = now()
+        WHERE run_id = ANY($1::uuid[]) AND status = 'pending'
+          AND (NOT $2::boolean OR expires_at <= now())
+        RETURNING run_id, tool_call_id
+     ), finished AS (
+       UPDATE tool_calls SET status = 'expired', error = $3::jsonb, finished_at = now()
+        WHERE id IN (SELECT tool_call_id FROM expired) AND status = 'pending'
+     )
+     SELECT DISTINCT run_id FROM expired`,
+    [runIds, overdueOnly, json(APPROVAL_EXPIRED_ERROR)],
+  );
+  return rows.map((r) => r.run_id).sort();
+}
+
+/** What a call still waiting to run records when its run ends. */
+export const RUN_ENDED_ERROR = {
+  code: 'RUN_ENDED',
+  message: 'The run ended before this call ran.',
+} as const;
+
+/**
+ * Leaves nothing of ended runs pending: their approvals still pending expire
+ * (their calls finish `expired`), and a call still pending, its approval
+ * approved, finishes `failed` with RUN_ENDED, since nothing will run it.
+ *
+ * Called in the transaction that ends the runs, after the write that ended
+ * them: the run first, then its approvals, the order every writer takes.
+ */
+async function settleEndedRuns(client: SqlClient, runIds: string[]): Promise<void> {
+  if (runIds.length === 0) return;
+  await expirePendingApprovals(client, runIds, false);
+  await client.query(
+    `UPDATE tool_calls SET status = 'failed', error = $2::jsonb, finished_at = now()
+      WHERE run_id = ANY($1::uuid[]) AND status = 'pending'`,
+    [runIds, json(RUN_ENDED_ERROR)],
+  );
 }
 
 /**
@@ -478,14 +628,18 @@ export class RunStore {
    * worker died before it could. Nothing else can: no worker may claim them.
    */
   async cancelAbandoned(): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'cancelled', finished_at = now(), updated_at = now(),
-              lease_owner = NULL, lease_expires_at = NULL
-        WHERE status = 'running' AND cancel_requested AND lease_expires_at < now()
-        RETURNING id`,
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'cancelled', finished_at = now(), updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL
+          WHERE status = 'running' AND cancel_requested AND lease_expires_at < now()
+          RETURNING id`,
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 
   /**
@@ -601,21 +755,26 @@ export class RunStore {
       | { status: 'cancelled'; output?: unknown },
     owner?: string,
   ): Promise<RunRecord | null> {
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET status = $2, output = $3::jsonb, error = $4::jsonb, finished_at = now(),
-              updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
-        WHERE id = $1 AND status IN ${LIVE} AND ($5::text IS NULL OR lease_owner = $5::text)
-        RETURNING *`,
-      [
-        id,
-        outcome.status,
-        json('output' in outcome ? outcome.output : null),
-        json(outcome.status === 'failed' ? outcome.error : null),
-        owner ?? null,
-      ],
-    );
-    if (rows[0]) return toRun(rows[0]);
+    const ended = await this.db.tx(async (client) => {
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = $2, output = $3::jsonb, error = $4::jsonb, finished_at = now(),
+                updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1 AND status IN ${LIVE} AND ($5::text IS NULL OR lease_owner = $5::text)
+          RETURNING *`,
+        [
+          id,
+          outcome.status,
+          json('output' in outcome ? outcome.output : null),
+          json(outcome.status === 'failed' ? outcome.error : null),
+          owner ?? null,
+        ],
+      );
+      if (!rows[0]) return null;
+      await settleEndedRuns(client, [id]);
+      return toRun(rows[0]);
+    });
+    if (ended) return ended;
     await this.throwIfHeldByOther(id, owner);
     return null;
   }
@@ -627,16 +786,74 @@ export class RunStore {
    * never be claimed again, and its next message would leave it queued for good.
    */
   async waitForInput(id: string, owner?: string): Promise<RunRecord | null> {
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'waiting_input' END,
-              finished_at = CASE WHEN cancel_requested THEN now() ELSE finished_at END,
-              updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
-        WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
-        RETURNING *`,
-      [id, owner ?? null],
-    );
-    if (rows[0]) return toRun(rows[0]);
+    const parked = await this.db.tx(async (client) => {
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'waiting_input' END,
+                finished_at = CASE WHEN cancel_requested THEN now() ELSE finished_at END,
+                updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
+          RETURNING *`,
+        [id, owner ?? null],
+      );
+      if (!rows[0]) return null;
+      if (rows[0].status === 'cancelled') await settleEndedRuns(client, [id]);
+      return toRun(rows[0]);
+    });
+    if (parked) return parked;
+    await this.throwIfHeldByOther(id, owner);
+    return null;
+  }
+
+  /**
+   * Parks a run until its approvals are decided, or cancels it if a cancel
+   * arrived meanwhile. Same contract as waitForInput. A cancelled run's
+   * approvals still pending expire with it: nothing would run their calls.
+   *
+   * A decision can land after the loop opened its approvals and before it
+   * parks; it does not resume a run that is still running. So when none of
+   * the run's approvals is pending any more, the run is not parked: it is
+   * returned unchanged, still running and still held, and the caller settles
+   * the step again.
+   */
+  async waitForApproval(id: string, owner?: string): Promise<RunRecord | null> {
+    const parked = await this.db.tx(async (client) => {
+      const current = await client.query<RunRow>(
+        `SELECT * FROM runs
+          WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
+          FOR UPDATE`,
+        [id, owner ?? null],
+      );
+      const row = current.rows[0];
+      if (!row) return null;
+      if (row.cancel_requested) {
+        const { rows } = await client.query<RunRow>(
+          `UPDATE runs
+              SET status = 'cancelled', finished_at = now(), updated_at = now(),
+                  lease_owner = NULL, lease_expires_at = NULL
+            WHERE id = $1
+            RETURNING *`,
+          [id],
+        );
+        await settleEndedRuns(client, [id]);
+        return toRun(rows[0]!);
+      }
+      const pending = await client.query(
+        `SELECT 1 FROM approvals WHERE run_id = $1 AND status = 'pending' LIMIT 1`,
+        [id],
+      );
+      if (pending.rows.length === 0) return toRun(row);
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = 'waiting_approval', updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1
+          RETURNING *`,
+        [id],
+      );
+      return toRun(rows[0]!);
+    });
+    if (parked) return parked;
     await this.throwIfHeldByOther(id, owner);
     return null;
   }
@@ -681,22 +898,33 @@ export class RunStore {
   /**
    * Asks a run to stop. A run no worker holds (queued, or parked waiting) is
    * cancelled at once; a running run is flagged and its worker stops at the next
-   * check. A finished run is returned unchanged. Null when the run does not exist.
+   * check. Either way its approvals still pending expire: nothing will run
+   * their calls. A finished run is returned unchanged. Null when the run does
+   * not exist.
    */
   async requestCancel(id: string): Promise<RunRecord | null> {
     if (!UUID.test(id)) return null;
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET cancel_requested = true,
-              status = CASE WHEN status IN ${PARKED} THEN 'cancelled' ELSE status END,
-              finished_at = CASE WHEN status IN ${PARKED} THEN now() ELSE finished_at END,
-              updated_at = now()
-        WHERE id = $1 AND status IN ${LIVE}
-        RETURNING *`,
-      [id],
-    );
-    if (rows[0]) return toRun(rows[0]);
-    return this.get(id);
+    return this.db.tx(async (client) => {
+      // The run first, then its approvals: the order every writer of approvals takes.
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET cancel_requested = true,
+                status = CASE WHEN status IN ${PARKED} THEN 'cancelled' ELSE status END,
+                finished_at = CASE WHEN status IN ${PARKED} THEN now() ELSE finished_at END,
+                updated_at = now()
+          WHERE id = $1 AND status IN ${LIVE}
+          RETURNING *`,
+        [id],
+      );
+      if (!rows[0]) {
+        const current = await client.query<RunRow>('SELECT * FROM runs WHERE id = $1', [id]);
+        return current.rows[0] ? toRun(current.rows[0]) : null;
+      }
+      // A run cancelled here has ended; a running one stops at its worker's next check.
+      if (rows[0].status === 'cancelled') await settleEndedRuns(client, [id]);
+      else await expirePendingApprovals(client, [id], false);
+      return toRun(rows[0]);
+    });
   }
 
   /**
@@ -714,38 +942,7 @@ export class RunStore {
    * expect when another worker is settling the same step.
    */
   async startToolCall(input: StartToolCallInput, owner?: string): Promise<ToolCallRecord> {
-    const { rows } = await this.db.query<ToolCallRow>(
-      `INSERT INTO tool_calls (id, run_id, call_id, message_seq, tool_id, service, effect, policy,
-                               decision, status, input, error, started_at, finished_at)
-       SELECT $1::uuid, $2::uuid, $3::text, $4::integer, $5::text, $6::text, $7::text, $8::text,
-              $9::text, $10::text, $11::jsonb, $12::jsonb, now(),
-              CASE WHEN $10::text = 'executing' THEN NULL ELSE now() END
-        WHERE $13::text IS NULL
-           OR EXISTS (SELECT 1 FROM runs WHERE id = $2::uuid AND lease_owner = $13::text)
-       ON CONFLICT (run_id, call_id) DO UPDATE
-          SET status = EXCLUDED.status, started_at = now(), finished_at = EXCLUDED.finished_at,
-              error = EXCLUDED.error
-        WHERE tool_calls.status = 'pending'
-           OR (tool_calls.status = 'executing' AND tool_calls.effect = 'read')
-       RETURNING *`,
-      [
-        randomUUID(),
-        input.runId,
-        input.callId,
-        input.messageSeq,
-        input.toolId,
-        input.service,
-        input.effect,
-        input.policy,
-        input.decision,
-        input.status,
-        json(input.input),
-        input.error === undefined ? null : json(input.error),
-        owner ?? null,
-      ],
-    );
-    if (!rows[0]) throw new RunLeaseLostError(input.runId);
-    return toToolCall(rows[0]);
+    return insertToolCall(this.db, input, owner);
   }
 
   /**
@@ -782,13 +979,19 @@ export class RunStore {
     return toToolCall(stored.rows[0]);
   }
 
-  async listToolCalls(runId: string): Promise<ToolCallRecord[]> {
+  /** The run's calls in the order they were made, each with its approval's decision. */
+  async listToolCalls(runId: string): Promise<ToolCallView[]> {
     if (!UUID.test(runId)) return [];
-    const { rows } = await this.db.query<ToolCallRow>(
-      'SELECT * FROM tool_calls WHERE run_id = $1 ORDER BY message_seq, started_at, call_id',
+    const { rows } = await this.db.query<ToolCallViewRow>(
+      `SELECT tc.*, a.status AS approval_status, a.decided_by AS approval_decided_by,
+              a.decided_at AS approval_decided_at, a.reason AS approval_reason
+         FROM tool_calls tc
+         LEFT JOIN approvals a ON a.id = tc.approval_id
+        WHERE tc.run_id = $1
+        ORDER BY tc.message_seq, tc.started_at, tc.call_id`,
       [runId],
     );
-    return rows.map(toToolCall);
+    return rows.map(toToolCallView);
   }
 
   /**
@@ -809,30 +1012,38 @@ export class RunStore {
    * line of defence when a run keeps getting taken over and dying.
    */
   async failStalled(): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'failed', finished_at = now(), updated_at = now(),
-              lease_owner = NULL, lease_expires_at = NULL,
-              error = jsonb_build_object('code', 'INTERNAL',
-                                         'message', 'The run made no progress and was stopped.')
-        WHERE status = 'running'
-          AND updated_at < now() - make_interval(
-                secs => 2 * (definition -> 'limits' ->> 'timeoutSeconds')::integer)
-        RETURNING id`,
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'failed', finished_at = now(), updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL,
+                error = jsonb_build_object('code', 'INTERNAL',
+                                           'message', 'The run made no progress and was stopped.')
+          WHERE status = 'running'
+            AND updated_at < now() - make_interval(
+                  secs => 2 * (definition -> 'limits' ->> 'timeoutSeconds')::integer)
+          RETURNING id`,
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 
   /** Closes chat runs nobody has written to for `idleMinutes`. */
   async closeIdleChats(idleMinutes: number): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'succeeded', finished_at = now(), updated_at = now()
-        WHERE status = 'waiting_input' AND mode = 'chat'
-          AND updated_at < now() - make_interval(mins => $1)
-        RETURNING id`,
-      [idleMinutes],
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'succeeded', finished_at = now(), updated_at = now()
+          WHERE status = 'waiting_input' AND mode = 'chat'
+            AND updated_at < now() - make_interval(mins => $1)
+          RETURNING id`,
+        [idleMinutes],
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 }

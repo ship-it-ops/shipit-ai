@@ -26,7 +26,8 @@ import {
   type ResolvedProperty,
   type VerificationStatus,
 } from '@/lib/api';
-import { useCurrentUser } from '@/lib/current-user';
+import { hasCapability, useCurrentUser } from '@/lib/current-user';
+import { useAgents } from '@/lib/hooks/use-agents';
 
 const STRATEGY_EXPLANATION: Record<ResolutionStrategy, string> = {
   MANUAL_OVERRIDE_FIRST: 'Human claims always win. Best for: tier, lifecycle.',
@@ -78,6 +79,33 @@ function sourceLabel(source: string): string {
 function manualActor(source: string | undefined): string | null {
   if (!source) return null;
   return source.startsWith('manual:') ? source.slice('manual:'.length) : null;
+}
+
+/** The agent id of an `agent:<agentId>` claim source, or null. */
+function agentId(source: string | undefined): string | null {
+  if (!source) return null;
+  return source.startsWith('agent:') ? source.slice('agent:'.length) : null;
+}
+
+/**
+ * Maps agent ids to names for the Claim Explorer. Only users who can read
+ * agents ask for the list; everyone else (and any unknown id) sees the id.
+ */
+function useAgentNames(): (id: string) => string {
+  const user = useCurrentUser();
+  const agents = useAgents({
+    includeArchived: true,
+    limit: 200,
+    enabled: hasCapability(user, 'agents:read'),
+  });
+  const names = new Map((agents.data?.items ?? []).map((a) => [a.id, a.name]));
+  return (id) => names.get(id) ?? id;
+}
+
+/** Display label for a claim source: `agent · <name>` for an agent, else the raw source. */
+function sourceDisplay(source: string, agentName: (id: string) => string): string {
+  const id = agentId(source);
+  return id === null ? source : `agent · ${agentName(id)}`;
 }
 
 /** Whether the winning claim on a property is a manual override. */
@@ -252,10 +280,12 @@ function ClaimRow({
   claim,
   isWinner,
   strategy,
+  agentName,
 }: {
   claim: PropertyClaim;
   isWinner: boolean;
   strategy: ResolutionStrategy;
+  agentName: (id: string) => string;
 }) {
   return (
     <li
@@ -266,7 +296,7 @@ function ClaimRow({
     >
       <div className="flex items-center gap-2">
         <Badge size="sm" variant={isWinner ? 'ok' : 'neutral'}>
-          {claim.source}
+          {sourceDisplay(claim.source, agentName)}
         </Badge>
         {isWinner && (
           <Badge size="sm" variant="accent">
@@ -302,6 +332,8 @@ function PropertyBlock({
   const [editOpen, setEditOpen] = useState(false);
 
   const overrideActor = winningManualActor(prop);
+  const agentName = useAgentNames();
+  const winningAgentId = agentId(prop.winning_claim?.source);
 
   const verify = useMutation({
     mutationFn: () => verifyClaim(entityId, prop.property_key, prop.effective_value),
@@ -345,6 +377,11 @@ function PropertyBlock({
   const ManualBadge = overrideActor ? (
     <Badge size="sm" variant="purple" icon={<IconGlyph name="person" size={10} />}>
       manual · {overrideActor}
+    </Badge>
+  ) : winningAgentId !== null ? (
+    // An agent's claim has no revert: a person outranks it with their own manual claim.
+    <Badge size="sm" variant="purple" icon={<IconGlyph name="bolt" size={10} />}>
+      agent · {agentName(winningAgentId)}
     </Badge>
   ) : null;
 
@@ -468,6 +505,7 @@ function PropertyBlock({
               prop.winning_claim?.source_id === c.source_id
             }
             strategy={prop.strategy}
+            agentName={agentName}
           />
         ))}
       </ul>

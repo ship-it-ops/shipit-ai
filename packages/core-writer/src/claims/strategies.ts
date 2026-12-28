@@ -1,5 +1,10 @@
 import type { PropertyClaim, ResolutionStrategy, ClaimResolutionResult } from '@shipit-ai/shared';
-import { computeEffectiveConfidence, sourceRank, pickManualOverride } from '@shipit-ai/shared';
+import {
+  computeEffectiveConfidence,
+  sourceRank,
+  pickManualOverride,
+  resolutionCandidates,
+} from '@shipit-ai/shared';
 
 export function resolveClaims(
   claims: PropertyClaim[],
@@ -8,7 +13,19 @@ export function resolveClaims(
   now?: Date,
 ): ClaimResolutionResult | null {
   if (claims.length === 0) return null;
+  // A person's claim always wins over an agent's: the strategy picks among the
+  // candidates the shared rule leaves (the api-server read path applies the same
+  // rule). Every claim stays in `all_claims`.
+  const result = resolveCandidates(resolutionCandidates(claims), strategy, decayRate, now);
+  return { ...result, all_claims: claims };
+}
 
+function resolveCandidates(
+  claims: PropertyClaim[],
+  strategy: ResolutionStrategy,
+  decayRate?: number,
+  now?: Date,
+): ClaimResolutionResult {
   switch (strategy) {
     case 'MANUAL_OVERRIDE_FIRST':
       return resolveManualOverrideFirst(claims, decayRate, now);

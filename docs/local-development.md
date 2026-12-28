@@ -395,6 +395,19 @@ before `pnpm dev`:
 export SHIPIT_AGENT_PLATFORM_KEY=$(openssl rand -base64 32)
 ```
 
+Export the same key in the shell that starts the runner, together with the
+`api-server` address, so that agents can use the graph write tools:
+
+```bash
+export SHIPIT_INTERNAL_API_URL=http://localhost:3001
+```
+
+The runner calls the claims routes as the agent with a run token the key signs.
+Without both variables it logs that the write tools are not offered, and agents
+get the read tools only. A tool granted Ask waits in AI → Activity → Approvals
+(or in the run's transcript) until you approve or deny it; an approval nobody
+decides expires after `ai.approvals.ttlHours` (24).
+
 Keep the value and reuse it: a secret sealed under one key cannot be opened with
 another, so after a change each webhook's secret must be replaced. Without a key
 webhook triggers are unavailable and everything else works. The

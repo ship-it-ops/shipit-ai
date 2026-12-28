@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-09-30
-updated: 2026-12-17
+updated: 2026-12-27
 author: claude-session-2026-09-30
 tags: [ai, agents, workflows, mcp, permissions, postgres]
 importance: core
@@ -162,6 +162,15 @@ findings were fixed. The spec's "As built in Milestone 2" section says what diff
 [infra-agents-triggers](../briefs/infra-agents-triggers.md) asks the infra repo for its part.
 Not deployed yet. The hand-off, with the follow-ups it left: [agents-milestone-2-triggers](../archive/agents-milestone-2-triggers.md).
 
+**Milestone 3a (approvals and graph edits), built on branch `agents-approvals`, not merged and
+not deployed**, per `docs/superpowers/plans/2026-12-26-agents-approvals.md`: a tool granted
+Ask pauses the run until a person approves or denies it (from the transcript or Activity →
+Approvals), and agents can edit the graph through four tools, each edit an `agent:<id>` claim
+that a person's edit outranks; migration `0006`. The spec's "As built in Milestone 3a" says
+what differs, and [infra-agents-approvals](../briefs/infra-agents-approvals.md) asks the
+infra repo for its part. 3b (connections and external MCP) and 3c (the GitHub actions App)
+follow.
+
 **Checked by hand on 2026-12-18**, on the branch before pull request #163's three review fixes, on an isolated local stack (api-server,
 agent-runner and web-ui against a scratch database migrated to `0005` and Redis database 5):
 
@@ -185,7 +194,13 @@ agent-runner and web-ui against a scratch database migrated to `0005` and Redis 
    and creating a webhook trigger answered `503`, and the schedule kept firing.
 
 Every run ended `MODEL_ERROR`: the machine's Google credentials had expired (`invalid_rapt`),
-so no model answered. Nothing in the trigger path depends on it.
+so no model answered. Nothing in the trigger path depends on it. Its follow-ups merged as
+pull request #166.
+
+**Milestone 3 is split in three plans**: 3a approvals and graph edits by agents, 3b connections
+and external MCP servers, 3c the GitHub actions App and its tools. The 3a plan,
+`docs/superpowers/plans/2026-12-26-agents-approvals.md`, was approved on 2026-12-27 and is
+handed to the next agent: [agents-milestone-3a-approvals](../status/agents-milestone-3a-approvals.md).
 
 ## Related
 

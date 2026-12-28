@@ -192,6 +192,10 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-shipit-dev}
       DATABASE_URL: postgres://shipit:${POSTGRES_PASSWORD:-shipit-dev}@postgres:5432/shipit
       GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
+      # The graph write tools call the API as the agent, with a run token the
+      # shared platform key signs. Both are needed to offer them.
+      SHIPIT_INTERNAL_API_URL: http://api-server:3001
+      SHIPIT_AGENT_PLATFORM_KEY: ${SHIPIT_AGENT_PLATFORM_KEY:-}
       GOOGLE_APPLICATION_CREDENTIALS: /gcloud/application_default_credentials.json
     depends_on:
       neo4j:

@@ -1,10 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis } from 'ioredis';
 import type { FastifyInstance } from 'fastify';
 import type { AuthPrincipal, Config, RequestContext } from '@shipit-ai/shared';
+import { RunTokens, type RunRecord, type RunStore } from '@shipit-ai/agents';
 import { createServer } from '../../server.js';
 import { makeTestConfig, makeTestResolved } from '../test-config.js';
+import type { TokenService } from '../../services/auth/token-service.js';
 
 // The preHandler is exercised transitively by every route test, but those
 // tests don't assert the *shape* of `request.ctx` — they just trust it's
@@ -327,6 +330,261 @@ describe('require-auth preHandler — session-resolved principal', () => {
     expect(captured.ctx?.user.role).toBe('admin');
     expect(captured.ctx?.capabilities.has('graph:write')).toBe(true);
     expect(captured.ctx?.capabilities.has('*')).toBe(false);
+  });
+});
+
+// Run tokens: the runner calls the API as the agent of one running run.
+const runTokens = RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!;
+const AGENT_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const RUNNING_RUN = '1b4e28ba-2fa1-41d2-883f-0016d3cca427';
+const ENDED_RUN = '6fa459ea-ee8a-4ca4-894e-db77e160355e';
+const UNKNOWN_RUN = '16fd2706-8baf-433b-82eb-8c7fada847da';
+
+// A stand-in for the run store: one run still running, one that has ended.
+const runStatuses = new Map<string, RunRecord['status']>([
+  [RUNNING_RUN, 'running'],
+  [ENDED_RUN, 'succeeded'],
+]);
+const runStore = {
+  get: async (id: string) => {
+    const status = runStatuses.get(id);
+    return status ? ({ id, agentId: AGENT_ID, status } as RunRecord) : null;
+  },
+} as unknown as RunStore;
+
+const personalTokens = {
+  validate: async (plaintext: string) =>
+    plaintext === 'personal-token'
+      ? { id: 'tok-1', ownerEmail: 'member@example.com', scopes: ['graph:read'] }
+      : null,
+} as unknown as TokenService;
+
+const AGENT_PRINCIPAL: AuthPrincipal = {
+  id: `agent:${AGENT_ID}`,
+  email: '',
+  displayName: `agent:${AGENT_ID}`,
+  provider: 'agent',
+  role: 'member',
+  capabilities: ['graph:read', 'graph:write'],
+  runId: RUNNING_RUN,
+};
+
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+// Records what each request logs, so a test can look for a value in it.
+function recordLogs(server: FastifyInstance, lines: string[]): void {
+  server.addHook('onRequest', async (request) => {
+    const record = (...args: unknown[]): void => {
+      lines.push(JSON.stringify(args));
+    };
+    request.log = Object.assign(Object.create(request.log), {
+      trace: record,
+      debug: record,
+      info: record,
+      warn: record,
+      error: record,
+      fatal: record,
+    });
+  });
+}
+
+describe('require-auth preHandler — run tokens', () => {
+  let server: FastifyInstance;
+  const captured: { ctx?: RequestContext } = {};
+  const logged: string[] = [];
+
+  beforeAll(async () => {
+    process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
+    server = await createServer({
+      config: enableAuth(),
+      redis: new RedisMock() as unknown as Redis,
+      resolved: makeTestResolved(),
+      oidcProvider: mockOidcProvider,
+      tokenService: personalTokens,
+      runStore,
+      runTokens,
+    });
+    recordLogs(server, logged);
+    withProbeRoute(server, captured);
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    await server.close();
+    delete process.env.SHIPIT_SESSION_SECRET;
+  });
+
+  beforeEach(() => {
+    captured.ctx = undefined;
+  });
+
+  const probe = (token: string) =>
+    server.inject({ method: 'GET', url: '/_probe/ctx', headers: bearer(token) });
+
+  it('turns a run token into the agent’s principal while the run is running', async () => {
+    const response = await probe(runTokens.mint(RUNNING_RUN));
+    expect(response.statusCode).toBe(200);
+    expect(captured.ctx?.user).toEqual(AGENT_PRINCIPAL);
+    expect(captured.ctx?.capabilities.has('graph:write')).toBe(true);
+    expect(captured.ctx?.capabilities.has('*')).toBe(false);
+  });
+
+  it('refuses a run token once the run has ended', async () => {
+    const response = await probe(runTokens.mint(ENDED_RUN));
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('gives a changed token, an unknown run and an ended run the same answer', async () => {
+    const token = runTokens.mint(RUNNING_RUN);
+    const changed = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
+    const answers = await Promise.all(
+      [changed, runTokens.mint(UNKNOWN_RUN), runTokens.mint(ENDED_RUN)].map(probe),
+    );
+    for (const answer of answers) {
+      expect(answer.statusCode).toBe(401);
+      expect(answer.json()).toEqual(answers[0]!.json());
+    }
+    expect(answers[0]!.json().error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('refuses a run token minted under another key', async () => {
+    const other = RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!;
+    const response = await probe(other.mint(RUNNING_RUN));
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('keeps personal tokens working', async () => {
+    const response = await probe('personal-token');
+    expect(response.statusCode).toBe(200);
+    expect(captured.ctx?.user).toMatchObject({
+      id: 'token:tok-1',
+      email: 'member@example.com',
+      provider: 'mcp-token',
+      capabilities: ['graph:read'],
+    });
+    expect((await probe('another-token')).json().error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('keeps the run token out of the answer and the log', async () => {
+    logged.length = 0;
+    const token = runTokens.mint(ENDED_RUN);
+    const mac = token.slice(token.lastIndexOf('.') + 1);
+    const response = await probe(token);
+    expect(response.statusCode).toBe(401);
+    expect(logged.join('\n')).toContain('TOKEN_INVALID');
+    for (const text of [response.body, logged.join('\n')]) {
+      expect(text).not.toContain(mac);
+      expect(text).not.toContain(token);
+    }
+  });
+});
+
+describe('require-auth preHandler — run tokens without what they need', () => {
+  afterAll(() => {
+    delete process.env.SHIPIT_SESSION_SECRET;
+  });
+
+  it.each([
+    ['no run store', { runTokens }],
+    ['no platform key', { runStore }],
+  ])('refuses a run token with %s', async (_what, wiring) => {
+    process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
+    const server = await createServer({
+      config: enableAuth(),
+      redis: new RedisMock() as unknown as Redis,
+      resolved: makeTestResolved(),
+      oidcProvider: mockOidcProvider,
+      tokenService: personalTokens,
+      ...wiring,
+    });
+    withProbeRoute(server, {});
+    await server.ready();
+    try {
+      const response = await server.inject({
+        method: 'GET',
+        url: '/_probe/ctx',
+        headers: bearer(runTokens.mint(RUNNING_RUN)),
+      });
+      expect(response.statusCode).toBe(401);
+      expect(response.json().error.code).toBe('TOKEN_INVALID');
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('require-auth preHandler — run tokens with sign-in off', () => {
+  let server: FastifyInstance;
+  const captured: { ctx?: RequestContext } = {};
+
+  beforeAll(async () => {
+    server = await createServer({ config: makeTestConfig(), runStore, runTokens });
+    withProbeRoute(server, captured);
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    await server.close();
+  });
+
+  beforeEach(() => {
+    captured.ctx = undefined;
+  });
+
+  it('honours a run token with sign-in off', async () => {
+    const response = await server.inject({
+      method: 'GET',
+      url: '/_probe/ctx',
+      headers: bearer(runTokens.mint(RUNNING_RUN)),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(captured.ctx?.user).toEqual(AGENT_PRINCIPAL);
+  });
+
+  it('refuses a run token once the run has ended, with sign-in off', async () => {
+    const response = await server.inject({
+      method: 'GET',
+      url: '/_probe/ctx',
+      headers: bearer(runTokens.mint(ENDED_RUN)),
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('still gives a request without a run token the dev user', async () => {
+    await server.inject({ method: 'GET', url: '/_probe/ctx' });
+    expect(captured.ctx?.user.provider).toBe('dev-fallback');
+  });
+});
+
+describe('require-auth preHandler — run tokens in setup mode', () => {
+  let server: FastifyInstance;
+
+  beforeAll(async () => {
+    server = await createServer({
+      config: enableAuth(),
+      setupMode: true,
+      runStore,
+      runTokens,
+    });
+    withProbeRoute(server, {});
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    await server.close();
+  });
+
+  it('answers SETUP_MODE before looking at a run token', async () => {
+    const response = await server.inject({
+      method: 'GET',
+      url: '/_probe/ctx',
+      headers: bearer(runTokens.mint(RUNNING_RUN)),
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe('SETUP_MODE');
   });
 });
 

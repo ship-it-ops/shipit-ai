@@ -9,7 +9,13 @@ import { Banner, Button, EmptyState, Spinner } from '@ship-it-ui/ui';
 import { IconGlyph } from '@ship-it-ui/icons';
 import { AgentApiError, cancelRun, TERMINAL_RUN_STATUSES, type Run } from '@/lib/agents-api';
 import { hasCapability, useCurrentUser } from '@/lib/current-user';
-import { useAgent, useRun, useRunTranscript } from '@/lib/hooks/use-agents';
+import {
+  useAgent,
+  useCanDecide,
+  useRefreshAfterDecision,
+  useRun,
+  useRunTranscript,
+} from '@/lib/hooks/use-agents';
 import { useRunStream } from '@/lib/hooks/use-run-stream';
 import type { EventSourceFactory } from '@/lib/run-stream';
 import { buildTranscript, mergeMessages } from '@/lib/transcript';
@@ -47,8 +53,14 @@ export function RunView({
   // A finished run is read once; one that is still going is followed.
   const live = readable && !TERMINAL_RUN_STATUSES.has(loaded.data.status);
   const stream = useRunStream(live ? runId : null, { createEventSource });
-  const stored = useRunTranscript(readable ? runId : null, stream.messages.length);
+  // A status change (a call waiting for approval, then decided) changes the records.
+  const stored = useRunTranscript(
+    readable ? runId : null,
+    `${stream.messages.length}:${stream.run?.status ?? loaded.data?.status ?? ''}`,
+  );
   const agent = useAgent(loaded.data?.agentId ?? null);
+  const canDecide = useCanDecide(agent.data?.createdBy);
+  const refreshAfterDecision = useRefreshAfterDecision(runId);
   const [stopError, setStopError] = useState<string | null>(null);
 
   const items = useMemo(
@@ -164,6 +176,9 @@ export function RunView({
           </span>
         </Banner>
       )}
+      {run.status === 'waiting_approval' && (
+        <Banner tone="warn">This run is waiting for a person to approve a tool call.</Banner>
+      )}
       {run.status === 'waiting_input' && (
         <Banner tone="accent">
           This conversation is waiting for a reply where it was started.
@@ -192,7 +207,11 @@ export function RunView({
         <RunTranscript
           items={items}
           detail="full"
-          streaming={!finished && run.status !== 'waiting_input'}
+          canDecide={canDecide}
+          onDecided={refreshAfterDecision}
+          streaming={
+            !finished && run.status !== 'waiting_input' && run.status !== 'waiting_approval'
+          }
           userInitial={run.triggeredBy.charAt(0).toUpperCase()}
           emptyText={stored.isPending ? 'Loading the transcript…' : 'Nothing in this run yet.'}
         />

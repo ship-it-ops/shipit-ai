@@ -19,13 +19,16 @@ export interface SourceReliabilityEntry {
   independence_group: string;
   /** Source names whose lineage this source re-derives (also not independent of). */
   derivesFrom: string[];
-  /** Whether time-decay applies. Human attestations (manual/verified) do not decay. */
+  /** Whether time-decay applies. Human attestations (manual/verified) and agent edits do not decay. */
   decays: boolean;
 }
 
 export const SOURCE_RELIABILITY: Record<string, SourceReliabilityEntry> = {
   verified: { reliability: 0.99, independence_group: 'human', derivesFrom: [], decays: false },
   manual: { reliability: 0.95, independence_group: 'human', derivesFrom: [], decays: false },
+  // An agent's graph edits: ranked right after a person's; a person's claim always wins
+  // over an agent's (see resolutionCandidates).
+  agent: { reliability: 0.9, independence_group: 'agent', derivesFrom: [], decays: false },
   backstage: {
     reliability: 0.85,
     independence_group: 'catalog',
@@ -56,6 +59,7 @@ const DEFAULT_ENTRY: SourceReliabilityEntry = {
 export const SOURCE_PRIORITY_ORDER: string[] = [
   'verified',
   'manual',
+  'agent',
   'backstage',
   'github',
   'login',
@@ -100,6 +104,25 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
 }
 
 /**
+ * The claims a resolution strategy may pick from for one property. A person's claim
+ * (`manual:` or `verified:`) always wins over an agent's, whatever the property's
+ * strategy and however old the person's claim, so when one is present the property's
+ * `agent:` claims are left out. Without a person's claim the list is returned as is, and
+ * agent claims compete with connector claims under the strategy.
+ *
+ * Shared by core-writer's `resolveClaims` and api-server's `pickByStrategy`, so the
+ * writer and the read path always pick the same winner.
+ */
+export function resolutionCandidates(claims: PropertyClaim[]): PropertyClaim[] {
+  const hasPersonClaim = claims.some((c) => {
+    const key = sourceKey(c.source);
+    return key === 'manual' || key === 'verified';
+  });
+  if (!hasPersonClaim) return claims;
+  return claims.filter((c) => sourceKey(c.source) !== 'agent');
+}
+
+/**
  * Pick the winning human-attestation claim for the MANUAL_OVERRIDE_FIRST
  * strategy, DETERMINISTICALLY. `verified:<user>` outranks `manual:<user>`
  * (both are namespaced; we match the registry key, not array order).
@@ -115,14 +138,16 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
  *   2. then most-recent `ingested_at` (the freshest human edit);
  *   3. then `source` lexicographically as a final stable key.
  *
- * Returns null when no `verified:`/`manual:` claim is present (caller falls
+ * An `agent:<id>` claim is considered too; it ranks after `manual`.
+ *
+ * Returns null when no `verified:`/`manual:`/`agent:` claim is present (caller falls
  * back to its confidence-based strategy).
  */
 export function pickManualOverride(claims: PropertyClaim[]): PropertyClaim | null {
   let best: PropertyClaim | null = null;
   for (const c of claims) {
     const key = sourceKey(c.source);
-    if (key !== 'verified' && key !== 'manual') continue;
+    if (key !== 'verified' && key !== 'manual' && key !== 'agent') continue;
     if (best === null || compareOverride(c, best) < 0) best = c;
   }
   return best;

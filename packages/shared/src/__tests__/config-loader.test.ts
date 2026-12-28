@@ -102,6 +102,18 @@ frontend:
     expect(cfg.backend.neo4j.uri).toBe('bolt://fallback:7687');
   });
 
+  it('reads an empty ${VAR:-} default as an empty string', () => {
+    writeFileSync(
+      basePath,
+      `${fullBase}\nai:\n  runner:\n    apiUrl: \${SHIPIT_INTERNAL_API_URL:-}\n`,
+    );
+    expect(loadConfig({ basePath, localPath, env: {} }).ai.runner.apiUrl).toBe('');
+    expect(
+      loadConfig({ basePath, localPath, env: { SHIPIT_INTERNAL_API_URL: 'http://api:3001' } }).ai
+        .runner.apiUrl,
+    ).toBe('http://api:3001');
+  });
+
   it('throws with the dotted path when a required env var is missing', () => {
     writeFileSync(basePath, fullBase.replace('password: pw', 'password: ${NEO4J_PASSWORD}'));
     expect(() => loadConfig({ basePath, localPath, env: {} })).toThrow(

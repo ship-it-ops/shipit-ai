@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import {
   AgentStore,
+  ApprovalStore,
   RunStore,
+  RunTokens,
+  hashToolInput,
   type AgentDefinition,
   type RunEvent,
   type RunRecord,
+  type RunWritePolicy,
 } from '@shipit-ai/agents';
 import {
   createMigratedTestDatabase,
@@ -12,6 +17,8 @@ import {
   type TestDatabase,
 } from '@shipit-ai/agents/testing';
 import { AgentLoop, type AgentLoopOptions } from '../loop/agent-loop.js';
+import type { RunnerTool } from '../tools/runner-tool.js';
+import { graphWriteTools } from '../tools/graph-write-tools.js';
 import { ModelCallError } from '../model/model-client.js';
 import { userMessage } from '../model/messages.js';
 import {
@@ -31,11 +38,13 @@ const CEILINGS = { maxSteps: 25, maxTokens: 400_000, timeoutSeconds: 900, dailyT
 describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => {
   let database: TestDatabase;
   let runs: RunStore;
+  let approvals: ApprovalStore;
   let agentId: string;
 
   beforeAll(async () => {
     database = await createMigratedTestDatabase();
     runs = new RunStore(database.db);
+    approvals = new ApprovalStore(database.db);
     const agent = await new AgentStore(database.db).create({
       slug: 'owners',
       name: 'Owners',
@@ -55,7 +64,12 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
   });
 
   const createRun = (
-    extra: { definition?: AgentDefinition; mode?: 'task' | 'chat'; text?: string } = {},
+    extra: {
+      definition?: AgentDefinition;
+      mode?: 'task' | 'chat';
+      text?: string;
+      writePolicy?: RunWritePolicy;
+    } = {},
   ) =>
     runs.create({
       agentId,
@@ -64,11 +78,12 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       triggerKind: 'manual',
       triggeredBy: 'member@example.com',
       mode: extra.mode ?? 'task',
+      ...(extra.writePolicy ? { writePolicy: extra.writePolicy } : {}),
       input: { text: extra.text ?? 'Who owns payments-api?' },
       messages: [userMessage(extra.text ?? 'Who owns payments-api?')],
     });
 
-  function loop(model: ScriptedModel, tools: FakeTool[], extra: Partial<AgentLoopOptions> = {}) {
+  function loop(model: ScriptedModel, tools: RunnerTool[], extra: Partial<AgentLoopOptions> = {}) {
     const events: RunEvent[] = [];
     const instance = new AgentLoop({
       runs,
@@ -77,6 +92,8 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       models: [MODEL],
       ceilings: CEILINGS,
       toolResultChars: 50_000,
+      approvals,
+      approvalTtlHours: 24,
       owner: 'worker-test',
       renewEveryMs: 20,
       publish: (e) => events.push(e),
@@ -297,28 +314,6 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
     expect(second.spans[0]![0]).toBeGreaterThanOrEqual(first.spans[0]![1]);
   });
 
-  it('offers only allowed tools; an ask grant waits for approvals, with a warning', async () => {
-    const run = await createRun({
-      definition: definition({
-        grants: {
-          services: { graph: { read: 'allow', write: 'off', delete: 'off' } },
-          tools: { 'gh.comment': 'ask' },
-        },
-      }),
-    });
-    const model = new ScriptedModel([answer('ok')]);
-    await loop(model, [
-      fakeTool('graph.find_owners', 'read'),
-      fakeTool('gh.comment', 'write'),
-      fakeTool('gh.add_labels', 'write'),
-    ]).instance.process(run.id);
-
-    expect(model.requests[0]!.tools.map((t) => t.name)).toEqual(['graph__find_owners']);
-    expect((await reload(run.id)).warnings).toEqual([
-      'gh.comment needs approval before it runs. Approvals are not available yet, so it was not offered.',
-    ]);
-  });
-
   it('stores a large result in full and gives the model a truncated copy', async () => {
     const run = await createRun();
     const big = fakeTool('graph.find_owners', 'read', {
@@ -368,6 +363,562 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
     expect(inContext.content).toBe(`{"blob":"${'x'.repeat(20)}`);
     expect(inContext.note).toMatch(/29 of \d+ characters/);
     expect((await reload(run.id)).status).toBe('succeeded');
+  });
+
+  describe('approvals', () => {
+    const ASK_READS = definition({
+      grants: { services: { graph: { read: 'ask', write: 'off', delete: 'off' } }, tools: {} },
+    });
+    const approve = { decision: 'approve', actor: 'admin@example.com' } as const;
+
+    // A run whose first step calls graph.find_owners, granted `ask`, once per input.
+    async function asking(
+      inputs: string[] = ['payments-api'],
+      extra: Partial<AgentLoopOptions> = {},
+    ) {
+      const run = await createRun({ definition: ASK_READS });
+      const owners = fakeTool('graph.find_owners', 'read');
+      const model = new ScriptedModel([
+        callTools(
+          inputs.map((q, i) => ({ callId: `c${i + 1}`, name: 'graph__find_owners', input: { q } })),
+        ),
+        answer('done'),
+      ]);
+      const { instance, events } = loop(model, [owners], extra);
+      return { run, owners, model, instance, events };
+    }
+
+    /** The run's approvals, keyed by the call each one is for. */
+    async function approvalsByCall(runId: string) {
+      const calls = new Map((await runs.listToolCalls(runId)).map((c) => [c.id, c.callId]));
+      return new Map((await approvals.forRun(runId)).map((a) => [calls.get(a.toolCallId)!, a]));
+    }
+
+    it('offers a tool granted ask, and waits for a person before running it', async () => {
+      const { run, owners, model, instance, events } = await asking();
+      expect(await instance.process(run.id)).toBe('waiting');
+
+      expect(model.requests[0]!.tools.map((t) => t.name)).toEqual(['graph__find_owners']);
+      expect(owners.calls).toEqual([]);
+      expect(await reload(run.id)).toMatchObject({ status: 'waiting_approval', warnings: [] });
+      // No result yet: the transcript ends with the model's call.
+      expect((await runs.listMessages(run.id)).map((m) => m.role)).toEqual(['user', 'assistant']);
+      const [call] = await runs.listToolCalls(run.id);
+      const hash = hashToolInput({ q: 'payments-api' });
+      expect(call).toMatchObject({
+        callId: 'c1',
+        policy: 'ask',
+        decision: 'ask',
+        status: 'pending',
+        inputHash: hash,
+      });
+      const [approval] = await approvals.forRun(run.id);
+      expect(approval).toMatchObject({
+        toolCallId: call!.id,
+        status: 'pending',
+        summary: 'graph.find_owners {"q":"payments-api"}',
+        inputHash: hash,
+      });
+      expect(call!.approvalId).toBe(approval!.id);
+      expect(Date.parse(approval!.expiresAt) - Date.parse(approval!.requestedAt)).toBe(
+        24 * 3600 * 1000,
+      );
+      expect(events.at(-1)).toEqual({ runId: run.id, status: 'waiting_approval' });
+    });
+
+    it('asks before a write when the run says always ask', async () => {
+      const run = await createRun({ writePolicy: 'always_ask' });
+      const comment = fakeTool('gh.comment', 'write');
+      const model = new ScriptedModel([
+        callTools([{ callId: 'c1', name: 'gh__comment', input: { q: 'hi' } }]),
+      ]);
+      expect(await loop(model, [comment]).instance.process(run.id)).toBe('waiting');
+
+      expect(comment.calls).toEqual([]);
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({
+        policy: 'ask',
+        decision: 'ask',
+        status: 'pending',
+      });
+    });
+
+    it('pauses a write granted allow when the run must ask first', async () => {
+      // A webhook's run asks before any write; the tool's own grant says allow.
+      const run = await createRun({
+        writePolicy: 'always_ask',
+        definition: definition({
+          grants: { services: {}, tools: { 'graph.set_property': 'allow' } },
+        }),
+      });
+      const sent: string[] = [];
+      const tools = graphWriteTools({
+        apiUrl: 'http://api:3001',
+        tokens: RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!,
+        fetch: (async (url: string) => {
+          sent.push(url);
+          return new Response('{}', { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+      const model = new ScriptedModel([
+        callTools([
+          {
+            callId: 'c1',
+            name: 'graph__set_property',
+            input: { entityId: 'a', propertyKey: 'tier', value: 'gold' },
+          },
+        ]),
+      ]);
+      expect(await loop(model, tools).instance.process(run.id)).toBe('waiting');
+
+      expect(sent).toEqual([]);
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({
+        toolId: 'graph.set_property',
+        policy: 'ask',
+        status: 'pending',
+      });
+      expect(await approvals.forRun(run.id)).toHaveLength(1);
+    });
+
+    it('does not offer graph write tools to an agent whose graph write grant is off', async () => {
+      const run = await createRun({
+        definition: definition({
+          grants: {
+            services: { graph: { read: 'allow', write: 'off', delete: 'off' } },
+            tools: {},
+          },
+        }),
+      });
+      const tools = graphWriteTools({
+        apiUrl: 'http://api:3001',
+        tokens: RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!,
+      });
+      const model = new ScriptedModel([answer('ok')]);
+      await loop(model, [fakeTool('graph.find_owners', 'read'), ...tools]).instance.process(run.id);
+      expect(model.requests[0]!.tools.map((t) => t.name)).toEqual(['graph__find_owners']);
+    });
+
+    it('cuts a long summary to 300 characters', async () => {
+      const { run, instance } = await asking(['x'.repeat(400)], { approvalTtlHours: 2 });
+      await instance.process(run.id);
+
+      const [approval] = await approvals.forRun(run.id);
+      expect(approval!.summary).toHaveLength(300);
+      expect(approval!.summary).toBe(`graph.find_owners {"q":"${'x'.repeat(275)}…`);
+      expect(Date.parse(approval!.expiresAt) - Date.parse(approval!.requestedAt)).toBe(
+        2 * 3600 * 1000,
+      );
+    });
+
+    it('runs an approved call with the input that was approved', async () => {
+      const { run, owners, model, instance } = await asking();
+      await instance.process(run.id);
+      const [approval] = await approvals.forRun(run.id);
+      expect((await approvals.decide(approval!.id, approve)).resumed).toBe(true);
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([{ q: 'payments-api' }]);
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({
+        decision: 'ask',
+        status: 'succeeded',
+        output: { answer: 'payments-api' },
+        approvalId: approval!.id,
+      });
+      expect(toolResults(await runs.listMessages(run.id))).toEqual([
+        expect.objectContaining({
+          toolCallId: 'c1',
+          output: { type: 'json', value: { answer: 'payments-api' } },
+        }),
+      ]);
+      expect(model.requests).toHaveLength(2);
+      expect((await reload(run.id)).status).toBe('succeeded');
+    });
+
+    it('tells the model a call was denied, with the reason', async () => {
+      const { run, owners, instance } = await asking();
+      await instance.process(run.id);
+      const [approval] = await approvals.forRun(run.id);
+      await approvals.decide(approval!.id, {
+        decision: 'deny',
+        actor: 'admin@example.com',
+        reason: 'Not during the freeze.',
+      });
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({
+        error: {
+          code: 'APPROVAL_DENIED',
+          message: 'A person denied this call. Reason: Not during the freeze.',
+        },
+      });
+      expect((await reload(run.id)).status).toBe('succeeded');
+    });
+
+    it('tells the model a call expired', async () => {
+      const { run, owners, instance } = await asking();
+      await instance.process(run.id);
+      await database.db.query(
+        `UPDATE approvals SET expires_at = now() - interval '1 second' WHERE run_id = $1`,
+        [run.id],
+      );
+      expect(await approvals.expireDue()).toEqual([run.id]);
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({
+        error: { code: 'APPROVAL_EXPIRED', message: 'No one decided on this call in time.' },
+      });
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({ status: 'expired' });
+      expect((await reload(run.id)).status).toBe('succeeded');
+    });
+
+    it('waits for every approval of a step before resuming', async () => {
+      const { run, owners, instance } = await asking(['a', 'b']);
+      expect(await instance.process(run.id)).toBe('waiting');
+      const byCall = await approvalsByCall(run.id);
+      expect([...byCall.keys()].sort()).toEqual(['c1', 'c2']);
+
+      expect((await approvals.decide(byCall.get('c1')!.id, approve)).resumed).toBe(false);
+      expect((await reload(run.id)).status).toBe('waiting_approval');
+      const denied = await approvals.decide(byCall.get('c2')!.id, {
+        decision: 'deny',
+        actor: 'admin@example.com',
+      });
+      expect(denied.resumed).toBe(true);
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([{ q: 'a' }]);
+      const messages = await runs.listMessages(run.id);
+      expect(messages.filter((m) => m.role === 'tool')).toHaveLength(1);
+      expect(toolResults(messages).map((r) => [r.toolCallId, r.output.value])).toEqual([
+        ['c1', { answer: 'a' }],
+        ['c2', { error: { code: 'APPROVAL_DENIED', message: 'A person denied this call.' } }],
+      ]);
+    });
+
+    // Writes run in call order: one the model may make alone does not go
+    // ahead of an earlier one that waits for a person.
+    it('runs no call of a step while one of them waits for a person', async () => {
+      const run = await createRun({
+        definition: definition({
+          grants: {
+            services: { gh: { read: 'allow', write: 'allow', delete: 'off' } },
+            tools: { 'gh.comment': 'ask' },
+          },
+        }),
+      });
+      const comment = fakeTool('gh.comment', 'write');
+      const labels = fakeTool('gh.add_labels', 'write');
+      const model = new ScriptedModel([
+        callTools([
+          { callId: 'c1', name: 'gh__comment', input: { q: 'first' } },
+          { callId: 'c2', name: 'gh__add_labels', input: { q: 'second' } },
+        ]),
+        answer('done'),
+      ]);
+      const { instance } = loop(model, [comment, labels]);
+      expect(await instance.process(run.id)).toBe('waiting');
+      expect(labels.calls).toEqual([]);
+      expect((await runs.listToolCalls(run.id)).map((c) => [c.callId, c.decision])).toEqual([
+        ['c1', 'ask'],
+      ]);
+
+      const [approval] = await approvals.forRun(run.id);
+      await approvals.decide(approval!.id, approve);
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(comment.spans[0]![1]).toBeLessThanOrEqual(labels.spans[0]![0]);
+      expect((await runs.listToolCalls(run.id)).map((c) => [c.callId, c.decision])).toEqual([
+        ['c1', 'ask'],
+        ['c2', 'allow'],
+      ]);
+    });
+
+    it('runs no call whose input differs from the one approved', async () => {
+      const { run, owners, instance } = await asking();
+      await instance.process(run.id);
+      const [approval] = await approvals.forRun(run.id);
+      await database.db.query('UPDATE approvals SET input_hash = $2 WHERE id = $1', [
+        approval!.id,
+        hashToolInput({ q: 'another-service' }),
+      ]);
+      await approvals.decide(approval!.id, approve);
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([]);
+      const error = {
+        code: 'APPROVAL_MISMATCH',
+        message: 'The input differs from the one a person approved.',
+      };
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({ status: 'failed', error });
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+    });
+
+    it('does not run an approved write twice after a crash', async () => {
+      const run = await createRun({ writePolicy: 'always_ask' });
+      const comment = fakeTool('gh.comment', 'write');
+      const model = new ScriptedModel([
+        callTools([{ callId: 'c1', name: 'gh__comment', input: { q: 'hi' } }]),
+        answer('I will check before retrying.'),
+      ]);
+      const { instance } = loop(model, [comment]);
+      await instance.process(run.id);
+      const [approval] = await approvals.forRun(run.id);
+      await approvals.decide(approval!.id, approve);
+      // A worker took the resumed run and died while the approved write ran.
+      await runs.claim(run.id, 'worker-dead', 60);
+      const [pending] = await runs.listToolCalls(run.id);
+      await runs.startToolCall(
+        {
+          runId: run.id,
+          callId: 'c1',
+          messageSeq: pending!.messageSeq,
+          toolId: 'gh.comment',
+          service: 'gh',
+          effect: 'write',
+          policy: 'ask',
+          decision: 'ask',
+          status: 'executing',
+          input: { q: 'hi' },
+        },
+        'worker-dead',
+      );
+      await database.db.query(
+        `UPDATE runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+        [run.id],
+      );
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(comment.calls).toEqual([]);
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({ status: 'outcome_unknown' });
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({
+        error: { code: 'OUTCOME_UNKNOWN', message: expect.stringMatching(/check/i) },
+      });
+    });
+
+    describe('time limit', () => {
+      const MINUTE_LIMIT = definition({
+        limits: { maxSteps: 10, maxTokens: 100_000, timeoutSeconds: 60, dailyTokens: 1_000_000 },
+        grants: ASK_READS.grants,
+      });
+
+      // Asks on the run's first step, then has a person approve `minutesLater`
+      // minutes on: the runner's clock and the decision both move on that far.
+      async function approvedLater(minutesLater: number) {
+        const run = await createRun({ definition: MINUTE_LIMIT });
+        const owners = fakeTool('graph.find_owners', 'read');
+        const model = new ScriptedModel([
+          callTools([{ callId: 'c1', name: 'graph__find_owners', input: { q: 'payments-api' } }]),
+          answer('team-payments'),
+        ]);
+        expect(await loop(model, [owners]).instance.process(run.id)).toBe('waiting');
+        const [approval] = await approvals.forRun(run.id);
+        await approvals.decide(approval!.id, approve);
+        await database.db.query(
+          `UPDATE approvals SET decided_at = decided_at + make_interval(mins => $2) WHERE id = $1`,
+          [approval!.id, minutesLater],
+        );
+        return { run, owners, model };
+      }
+
+      it('does not count the wait for a person against the time limit', async () => {
+        const { run, owners, model } = await approvedLater(2);
+        // Two minutes after the run started: twice its limit, all of it waiting.
+        const later = () => new Date(Date.now() + 120_000);
+        expect(await loop(model, [owners], { now: later }).instance.process(run.id)).toBe(
+          'finished',
+        );
+
+        expect(owners.calls).toEqual([{ q: 'payments-api' }]);
+        expect(model.requests).toHaveLength(2);
+        expect(model.requests[1]!.messages.at(-1)).toMatchObject({
+          role: 'tool',
+          content: [expect.objectContaining({ toolCallId: 'c1' })],
+        });
+        expect(await reload(run.id)).toMatchObject({
+          status: 'succeeded',
+          output: { text: 'team-payments' },
+        });
+      });
+
+      // The clock restarts at the decision, not at each resume: a run that is
+      // picked up again later still has only what was left.
+      it('counts the time after the decision', async () => {
+        const { run, owners, model } = await approvedLater(2);
+        // Two minutes after the decision: twice the limit.
+        const later = () => new Date(Date.now() + 240_000);
+        expect(await loop(model, [owners], { now: later }).instance.process(run.id)).toBe(
+          'finished',
+        );
+
+        expect(model.requests).toHaveLength(1);
+        expect(await reload(run.id)).toMatchObject({
+          status: 'failed',
+          error: { code: 'TIMEOUT' },
+        });
+      });
+    });
+
+    it('cancels instead of parking when a cancel arrived meanwhile', async () => {
+      const run = await createRun({ definition: ASK_READS });
+      const owners = fakeTool('graph.find_owners', 'read');
+      const model = new ScriptedModel([
+        async (request) => {
+          await runs.requestCancel(run.id);
+          return callTools([{ callId: 'c1', name: 'graph__find_owners', input: { q: 'x' } }])(
+            request,
+          );
+        },
+      ]);
+      const finished: RunRecord[] = [];
+      // No heartbeat during the test: only parking sees the cancel.
+      const { instance, events } = loop(model, [owners], {
+        renewEveryMs: 60_000,
+        onRunFinished: (done) => finished.push(done),
+      });
+      expect(await instance.process(run.id)).toBe('finished');
+
+      expect(owners.calls).toEqual([]);
+      expect(await reload(run.id)).toMatchObject({ status: 'cancelled', cancelRequested: true });
+      expect((await approvals.forRun(run.id))[0]).toMatchObject({ status: 'expired' });
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({ status: 'expired' });
+      expect(events.at(-1)).toEqual({ runId: run.id, status: 'cancelled' });
+      expect(finished.map((r) => r.status)).toEqual(['cancelled']);
+    });
+
+    // A person decided before the run could park. Nothing would resume a
+    // parked run then, so the same process carries on.
+    it('carries on at once when every approval was decided before the run parked', async () => {
+      const quick: AgentLoopOptions['approvals'] = {
+        open: async (...args) => {
+          const opened = await approvals.open(...args);
+          await approvals.decide(opened.approval.id, approve);
+          return opened;
+        },
+        forRun: (runId) => approvals.forRun(runId),
+      };
+      const { run, owners, instance, events } = await asking(['payments-api'], {
+        approvals: quick,
+      });
+
+      expect(await instance.process(run.id)).toBe('finished');
+      expect(owners.calls).toEqual([{ q: 'payments-api' }]);
+      expect((await reload(run.id)).status).toBe('succeeded');
+      expect(events).not.toContainEqual({ runId: run.id, status: 'waiting_approval' });
+    });
+
+    // A worker asked for c1 (graph.find_owners, granted ask) and died before
+    // it parked the run; its lease has run out, so another worker takes it.
+    async function diedBeforeParking() {
+      const run = await createRun({ definition: ASK_READS });
+      await runs.claim(run.id, 'worker-dead', 60);
+      const input = { q: 'payments-api' };
+      const [assistant] = await runs.appendMessages(run.id, [
+        toolCallMessage([{ callId: 'c1', name: 'graph__find_owners', input }]),
+      ]);
+      await runs.recordStep(run.id, { input: 100, output: 10 });
+      await approvals.open(
+        {
+          runId: run.id,
+          callId: 'c1',
+          messageSeq: assistant!.seq,
+          toolId: 'graph.find_owners',
+          service: 'graph',
+          effect: 'read',
+          policy: 'ask',
+          decision: 'ask',
+          status: 'pending',
+          input,
+          inputHash: hashToolInput(input),
+        },
+        { summary: 'graph.find_owners {"q":"payments-api"}', ttlHours: 24 },
+        'worker-dead',
+      );
+      await database.db.query(
+        `UPDATE runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+        [run.id],
+      );
+      return run;
+    }
+
+    // The next worker must not ask again: the call already has its approval.
+    it('parks again without asking twice when a worker died before parking', async () => {
+      const run = await diedBeforeParking();
+      const owners = fakeTool('graph.find_owners', 'read');
+      const { instance } = loop(new ScriptedModel([]), [owners]);
+
+      expect(await instance.process(run.id)).toBe('waiting');
+      expect(owners.calls).toEqual([]);
+      expect(await approvals.forRun(run.id)).toHaveLength(1);
+      expect((await reload(run.id)).status).toBe('waiting_approval');
+    });
+
+    // The runner came back without the tool. The approval still decides:
+    // finished early, the call would leave it pending, listed to people and
+    // holding up the run's next park until it expired.
+    it('waits for a pending approval even when its tool is no longer offered, and fails the call once approved', async () => {
+      const run = await diedBeforeParking();
+      const model = new ScriptedModel([answer('That tool is gone.')]);
+      const { instance } = loop(model, []);
+
+      expect(await instance.process(run.id)).toBe('waiting');
+      expect((await reload(run.id)).status).toBe('waiting_approval');
+      expect((await runs.listToolCalls(run.id))[0]).toMatchObject({ status: 'pending' });
+      const [approval] = await approvals.forRun(run.id);
+      expect(approval).toMatchObject({ status: 'pending' });
+
+      await approvals.decide(approval!.id, approve);
+      expect(await instance.process(run.id)).toBe('finished');
+      const error = {
+        code: 'UNKNOWN_TOOL',
+        message: 'There is no tool named graph__find_owners. Use only the tools you were given.',
+      };
+      expect(await runs.listToolCalls(run.id)).toEqual([
+        expect.objectContaining({ callId: 'c1', status: 'failed', error }),
+      ]);
+      expect((await approvals.forRun(run.id)).map((a) => a.status)).toEqual(['approved']);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+      expect((await reload(run.id)).status).toBe('succeeded');
+    });
+
+    it('fails an approved call whose input no longer parses, without running it', async () => {
+      const { run, owners, instance } = await asking();
+      await instance.process(run.id);
+      const [approval] = await approvals.forRun(run.id);
+      await approvals.decide(approval!.id, approve);
+      // The runner came back with a stricter version of the tool.
+      const stricter: FakeTool = {
+        ...owners,
+        parse: () => ({ ok: false, message: 'q: must name a service' }),
+      };
+
+      expect(
+        await loop(new ScriptedModel([answer('ok')]), [stricter]).instance.process(run.id),
+      ).toBe('finished');
+      expect(owners.calls).toEqual([]);
+      const error = { code: 'INVALID_INPUT', message: 'q: must name a service' };
+      expect(await runs.listToolCalls(run.id)).toEqual([
+        expect.objectContaining({ status: 'failed', error, approvalId: approval!.id }),
+      ]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+    });
+
+    it('fails a call granted ask whose input is invalid, without asking', async () => {
+      const run = await createRun({ definition: ASK_READS });
+      const owners = fakeTool('graph.find_owners', 'read');
+      const model = new ScriptedModel([
+        callTools([{ callId: 'c1', name: 'graph__find_owners', input: { q: 42 } }]),
+        answer('Sorry.'),
+      ]);
+      expect(await loop(model, [owners]).instance.process(run.id)).toBe('finished');
+
+      expect(owners.calls).toEqual([]);
+      expect(await approvals.forRun(run.id)).toEqual([]);
+      const error = { code: 'INVALID_INPUT', message: 'q: expected a string' };
+      expect(await runs.listToolCalls(run.id)).toEqual([
+        expect.objectContaining({ decision: 'ask', status: 'failed', error, approvalId: null }),
+      ]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+    });
   });
 
   describe('limits', () => {
@@ -473,7 +1024,8 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
 
     it('fails with TIMEOUT once the run is older than its timeout', async () => {
       const run = await createRun();
-      const later = () => new Date(Date.now() + 301_000);
+      // A minute past the 300-second timeout.
+      const later = () => new Date(Date.now() + 360_000);
       const model = new ScriptedModel([answer('never reached')]);
       await loop(model, [], { now: later }).instance.process(run.id);
 
@@ -523,9 +1075,17 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
     });
 
     it('offers no tools to a model that cannot call them, and says so', async () => {
-      const run = await createRun();
+      // Neither the tools it may use alone nor those that ask first.
+      const run = await createRun({
+        definition: definition({
+          grants: {
+            services: { graph: { read: 'allow', write: 'off', delete: 'off' } },
+            tools: { 'gh.comment': 'ask' },
+          },
+        }),
+      });
       const model = new ScriptedModel([answer('ok')]);
-      await loop(model, [fakeTool('graph.find_owners', 'read')], {
+      await loop(model, [fakeTool('graph.find_owners', 'read'), fakeTool('gh.comment', 'write')], {
         models: [{ ...MODEL, tools: false }],
       }).instance.process(run.id);
       expect(model.requests[0]!.tools).toEqual([]);
@@ -703,6 +1263,22 @@ describe.skipIf(!DATABASE_TEST_URL)('AgentLoop — Postgres integration', () => 
       expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({
         error: { code: 'OUTCOME_UNKNOWN', message: expect.stringMatching(/check/i) },
       });
+    });
+
+    // The runner can come back without a tool (its prerequisites are missing):
+    // a write it left in flight is still reported, not treated as a lost run.
+    it('reports an unknown outcome for a write in flight when the runner comes back without its tool', async () => {
+      const run = await crashedMidTool('write');
+      const model = new ScriptedModel([answer('I will check before retrying.')]);
+      expect(await loop(model, []).instance.process(run.id)).toBe('finished');
+
+      const error = { code: 'OUTCOME_UNKNOWN', message: expect.stringMatching(/check/i) };
+      expect(await runs.listToolCalls(run.id)).toEqual([
+        expect.objectContaining({ callId: 'c1', status: 'outcome_unknown', error }),
+      ]);
+      expect(toolResults(await runs.listMessages(run.id))[0]!.output.value).toEqual({ error });
+      expect(model.requests).toHaveLength(1);
+      expect((await reload(run.id)).status).toBe('succeeded');
     });
 
     it('reuses a result that was recorded before the crash instead of running the tool again', async () => {

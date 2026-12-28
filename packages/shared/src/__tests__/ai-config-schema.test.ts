@@ -57,6 +57,20 @@ describe('ai config section', () => {
     }
   });
 
+  it('defaults ai.approvals.ttlHours to 24 and refuses zero', () => {
+    for (const ai of [undefined, {}, { approvals: {} }]) {
+      const result = parse(ai);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.ai.approvals).toEqual({ ttlHours: 24 });
+    }
+    expect(parse({ approvals: { ttlHours: 0 } }).success).toBe(false);
+    // Postgres takes the hours as an integer.
+    expect(parse({ approvals: { ttlHours: 1.5 } }).success).toBe(false);
+    const custom = parse({ approvals: { ttlHours: 72 } });
+    expect(custom.success && custom.data.ai.approvals.ttlHours).toBe(72);
+  });
+
   it('defaults to enabled, with no database, no models and the standard ceilings', () => {
     const result = parse();
     expect(result.success).toBe(true);
@@ -67,7 +81,7 @@ describe('ai config section', () => {
       vertex: { project: '', location: 'global' },
       models: [],
       defaultModel: '',
-      runner: { concurrency: 4 },
+      runner: { concurrency: 4, apiUrl: '' },
       limits: {
         maxSteps: 25,
         maxTokens: 400_000,
@@ -77,6 +91,7 @@ describe('ai config section', () => {
         chatIdleMinutes: 60,
       },
       triggers: { maxRunsPerHour: 60, maxChainDepth: 10 },
+      approvals: { ttlHours: 24 },
     });
   });
 
@@ -99,6 +114,13 @@ describe('ai config section', () => {
   it('rejects a runner with no concurrency, and a zero result size', () => {
     expect(parse({ runner: { concurrency: 0 } }).success).toBe(false);
     expect(parse({ limits: { toolResultChars: 0 } }).success).toBe(false);
+  });
+
+  it('leaves the runner’s API address empty unless it is given', () => {
+    const result = parse({ runner: {} });
+    expect(result.success && result.data.ai.runner).toEqual({ concurrency: 4, apiUrl: '' });
+    const given = parse({ runner: { apiUrl: 'http://api:3001' } });
+    expect(given.success && given.data.ai.runner.apiUrl).toBe('http://api:3001');
   });
 
   it('defaults a model to tool-capable', () => {

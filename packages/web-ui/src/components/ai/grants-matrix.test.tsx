@@ -70,6 +70,13 @@ describe('GrantsMatrix', () => {
     });
   });
 
+  it('explains Ask now that approvals exist', () => {
+    setup();
+    expect(
+      screen.getByText('Ask holds a call until an admin or the agent’s author approves it.'),
+    ).toBeInTheDocument();
+  });
+
   // Design decision 14: delete is never allowed without a person.
   it('offers only Off and Ask for delete', () => {
     setup();
