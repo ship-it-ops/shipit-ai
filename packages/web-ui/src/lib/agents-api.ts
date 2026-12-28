@@ -247,8 +247,17 @@ export interface ToolCall {
   error: unknown;
   /** The approval a pending call waits on. */
   approvalId: string | null;
+  /** The decision on a call that asked a person; null for a call that did not ask. */
+  approval: ToolCallApproval | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+export interface ToolCallApproval {
+  status: ApprovalStatus;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reason: string | null;
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';

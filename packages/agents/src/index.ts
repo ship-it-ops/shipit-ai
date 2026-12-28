@@ -52,8 +52,10 @@ export type {
   RunWritePolicy,
   StartToolCallInput,
   StoredMessage,
+  ToolCallApproval,
   ToolCallRecord,
   ToolCallStatus,
+  ToolCallView,
 } from './run-store.js';
 export { ApprovalNotFoundError, ApprovalNotPendingError, ApprovalStore } from './approval-store.js';
 export type { ApprovalRecord, ApprovalStatus, ApprovalView } from './approval-store.js';

@@ -153,7 +153,9 @@ describe.skipIf(!DATABASE_TEST_URL)('ApprovalStore — Postgres integration', ()
     });
     expect(Date.parse(approval.expiresAt) - Date.parse(approval.requestedAt)).toBe(24 * HOUR);
 
-    expect(await runs.listToolCalls(run.id)).toEqual([call]);
+    expect(await runs.listToolCalls(run.id)).toEqual([
+      { ...call, approval: { status: 'pending', decidedBy: null, decidedAt: null, reason: null } },
+    ]);
     expect(await approvals.forRun(run.id)).toEqual([approval]);
     expect(await approvals.get(approval.id)).toEqual({
       ...approval,
@@ -250,6 +252,38 @@ describe.skipIf(!DATABASE_TEST_URL)('ApprovalStore — Postgres integration', ()
     });
     expect(b!.finishedAt).not.toBeNull();
     expect(await statusOf(run.id)).toBe('queued');
+  });
+
+  it('lists each call with its approval’s decision', async () => {
+    const { run, first, second } = await parkedOnTwo();
+    await approvals.decide(first.id, approve);
+    await approvals.decide(second.id, {
+      decision: 'deny',
+      actor: 'approver@example.com',
+      reason: 'Not this team.',
+    });
+    const [approved, denied] = await runs.listToolCalls(run.id);
+    expect(approved!.approval).toEqual({
+      status: 'approved',
+      decidedBy: 'author@example.com',
+      decidedAt: expect.any(String),
+      reason: null,
+    });
+    expect(denied!.approval).toEqual({
+      status: 'denied',
+      decidedBy: 'approver@example.com',
+      decidedAt: expect.any(String),
+      reason: 'Not this team.',
+    });
+    expect(Date.parse(approved!.approval!.decidedAt!)).not.toBeNaN();
+
+    // A call that did not ask has no approval.
+    const allowed = await heldRun();
+    await runs.startToolCall(
+      { ...askCall(allowed.id, 'call_1'), policy: 'allow', decision: 'allow', status: 'executing' },
+      WORKER,
+    );
+    expect((await runs.listToolCalls(allowed.id))[0]!.approval).toBeNull();
   });
 
   it('lets only one of two simultaneous decisions stand', async () => {

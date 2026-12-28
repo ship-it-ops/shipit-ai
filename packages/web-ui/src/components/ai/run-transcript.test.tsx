@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'vitest-axe';
 import type { ToolCall } from '@/lib/agents-api';
-import type { TranscriptItem } from '@/lib/transcript';
+import type { TranscriptItem, TranscriptToolCall } from '@/lib/transcript';
 import { RunTranscript } from './run-transcript';
 
 vi.mock('./approval-actions', () => ({
@@ -28,6 +28,7 @@ const record: ToolCall = {
   outputTruncated: false,
   error: null,
   approvalId: null,
+  approval: null,
   startedAt: '2026-10-04T00:00:01.000Z',
   finishedAt: '2026-10-04T00:00:01.250Z',
 };
@@ -100,6 +101,66 @@ describe('RunTranscript', () => {
     render(<RunTranscript items={items} detail="full" />);
     expect(screen.getByText(/graph · read · policy allow · decision allow/)).toBeInTheDocument();
     expect(screen.getByText(/"owners"/)).toBeInTheDocument();
+  });
+
+  it('in full detail, says who decided each call that asked', async () => {
+    const asked = (
+      callId: string,
+      status: TranscriptToolCall['status'],
+      approval: ToolCall['approval'],
+    ): TranscriptToolCall => ({
+      callId,
+      toolId: 'graph.set_property',
+      input: {},
+      status,
+      record: {
+        ...record,
+        callId,
+        status,
+        policy: 'ask',
+        decision: 'ask',
+        approvalId: `ap-${callId}`,
+        approval,
+      },
+    });
+    const decidedAt = '2026-12-28T10:00:00.000Z';
+    const { container } = render(
+      <RunTranscript
+        detail="full"
+        items={[
+          {
+            kind: 'assistant',
+            seq: 1,
+            reasoning: [],
+            toolCalls: [
+              asked('c1', 'succeeded', {
+                status: 'approved',
+                decidedBy: 'alice@example.com',
+                decidedAt,
+                reason: null,
+              }),
+              asked('c2', 'denied', {
+                status: 'denied',
+                decidedBy: 'bob@example.com',
+                decidedAt,
+                reason: 'Not this service.',
+              }),
+              asked('c3', 'expired', {
+                status: 'expired',
+                decidedBy: null,
+                decidedAt,
+                reason: null,
+              }),
+            ],
+            text: '',
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText(/^Approved by alice@example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/^Denied by bob@example\.com: Not this service\./)).toBeInTheDocument();
+    expect(screen.getByText('Expired')).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
   });
 
   it('says so when there is nothing yet', () => {

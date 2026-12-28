@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db, SqlClient } from './db.js';
 import type { AgentDefinition, GrantPolicy, ToolEffect } from './definition.js';
+import type { ApprovalStatus } from './approval-store.js';
 
 export const RUN_STATUSES = [
   'queued',
@@ -110,6 +111,19 @@ export interface ToolCallRecord {
   /** See hashToolInput; null for a call recorded without one. */
   inputHash: string | null;
   approvalId: string | null;
+}
+
+/** The decision on a call that asked a person: what it is, who made it, when and why. */
+export interface ToolCallApproval {
+  status: ApprovalStatus;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reason: string | null;
+}
+
+/** A call as the run view shows it: with its approval's decision, null if it did not ask. */
+export interface ToolCallView extends ToolCallRecord {
+  approval: ToolCallApproval | null;
 }
 
 export interface CreateRunInput {
@@ -240,6 +254,13 @@ interface ToolCallRow {
   approval_id: string | null;
 }
 
+interface ToolCallViewRow extends ToolCallRow {
+  approval_status: ApprovalStatus | null;
+  approval_decided_by: string | null;
+  approval_decided_at: Date | null;
+  approval_reason: string | null;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PAGE = 200;
 // Statuses a run can leave by being cancelled without a worker's help.
@@ -312,6 +333,20 @@ function toToolCall(row: ToolCallRow): ToolCallRecord {
     finishedAt: isoOrNull(row.finished_at),
     inputHash: row.input_hash,
     approvalId: row.approval_id,
+  };
+}
+
+function toToolCallView(row: ToolCallViewRow): ToolCallView {
+  return {
+    ...toToolCall(row),
+    approval: row.approval_status
+      ? {
+          status: row.approval_status,
+          decidedBy: row.approval_decided_by,
+          decidedAt: isoOrNull(row.approval_decided_at),
+          reason: row.approval_reason,
+        }
+      : null,
   };
 }
 
@@ -904,13 +939,19 @@ export class RunStore {
     return toToolCall(stored.rows[0]);
   }
 
-  async listToolCalls(runId: string): Promise<ToolCallRecord[]> {
+  /** The run's calls in the order they were made, each with its approval's decision. */
+  async listToolCalls(runId: string): Promise<ToolCallView[]> {
     if (!UUID.test(runId)) return [];
-    const { rows } = await this.db.query<ToolCallRow>(
-      'SELECT * FROM tool_calls WHERE run_id = $1 ORDER BY message_seq, started_at, call_id',
+    const { rows } = await this.db.query<ToolCallViewRow>(
+      `SELECT tc.*, a.status AS approval_status, a.decided_by AS approval_decided_by,
+              a.decided_at AS approval_decided_at, a.reason AS approval_reason
+         FROM tool_calls tc
+         LEFT JOIN approvals a ON a.id = tc.approval_id
+        WHERE tc.run_id = $1
+        ORDER BY tc.message_seq, tc.started_at, tc.call_id`,
       [runId],
     );
-    return rows.map(toToolCall);
+    return rows.map(toToolCallView);
   }
 
   /**

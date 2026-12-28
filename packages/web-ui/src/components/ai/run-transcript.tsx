@@ -2,10 +2,10 @@
 
 // A run's conversation: questions, then for each answer its reasoning, tool
 // calls and text. `compact` suits chat (Ask, the test panel); `full` is the
-// run view's audit detail, with each call's service, effect, policy, decision
-// and its input and output.
+// run view's audit detail, with each call's service, effect, policy, decision,
+// who approved or denied it, and its input and output.
 import { CopilotMessage, ReasoningBlock, ReasoningStep, ToolCallCard } from '@ship-it-ui/shipit';
-import type { ToolCallStatus } from '@/lib/agents-api';
+import type { ToolCallApproval, ToolCallStatus } from '@/lib/agents-api';
 import type { TranscriptItem, TranscriptToolCall } from '@/lib/transcript';
 import { AnswerText } from './answer-text';
 import { ApprovalActions } from './approval-actions';
@@ -29,6 +29,39 @@ function json(value: unknown): string {
   if (value === undefined) return '';
   if (typeof value === 'string') return value;
   return JSON.stringify(value, null, 2);
+}
+
+/** Who decided a call that asked a person; nothing while it still waits. */
+function decisionText(approval: ToolCallApproval): string | null {
+  const who = approval.decidedBy ?? 'unknown';
+  switch (approval.status) {
+    case 'approved':
+      return `Approved by ${who}`;
+    case 'denied':
+      return `Denied by ${who}${approval.reason ? `: ${approval.reason}` : ''}`;
+    case 'expired':
+      return 'Expired';
+    default:
+      return null;
+  }
+}
+
+function Decision({ approval }: { approval: ToolCallApproval }) {
+  const text = decisionText(approval);
+  if (!text) return null;
+  return (
+    <p className="m-0">
+      {text}
+      {approval.status !== 'expired' && approval.decidedAt && (
+        <>
+          {' · '}
+          <time dateTime={approval.decidedAt} className="text-text-muted">
+            {new Date(approval.decidedAt).toLocaleString()}
+          </time>
+        </>
+      )}
+    </p>
+  );
 }
 
 function Approval({
@@ -98,6 +131,7 @@ function CallBody({
           {record.outputTruncated ? ' · output truncated' : ''}
         </p>
       )}
+      {record?.approval && <Decision approval={record.approval} />}
       <details>
         <summary className="cursor-pointer">Input</summary>
         <pre className="bg-panel-2 m-0 mt-1 overflow-x-auto rounded p-2 font-mono">{input}</pre>
