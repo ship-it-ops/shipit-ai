@@ -7,7 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Sidebar as DSSidebar, NavItem, NavSection } from '@ship-it-ui/ui';
 import { type GlyphName, IconGlyph } from '@ship-it-ui/icons';
 import { useUIStore } from '@/stores/ui-store';
-import { useCurrentUser } from '@/lib/current-user';
+import { hasCapability, useCurrentUser } from '@/lib/current-user';
+import { useAiStatus, useApprovals } from '@/lib/hooks/use-agents';
 import { fetchReconciliationStats, type ReconciliationStats } from '@/lib/api';
 
 interface NavLink {
@@ -184,7 +185,19 @@ export function Sidebar() {
   const pathname = usePathname();
   // Fails closed: while identity loads `role` is '' so admin-only items stay
   // hidden until we know the user is an admin.
-  const isAdmin = useCurrentUser().role === 'admin';
+  const user = useCurrentUser();
+  const isAdmin = user.role === 'admin';
+  // Approvals waiting for a person show on Activity. Only asked for by someone
+  // who can read agents, and once agent definitions are available.
+  const canReadAgents = hasCapability(user, 'agents:read');
+  const aiStatus = useAiStatus(canReadAgents);
+  const waiting = useApprovals({
+    status: 'pending',
+    limit: 1,
+    enabled: canReadAgents && aiStatus.data?.definitionsAvailable === true,
+    refetchInterval: 30_000,
+  });
+  const waitingCount = canReadAgents ? (waiting.data?.total ?? 0) : 0;
   const width = sidebarCollapsed ? 64 : 240;
 
   const { data: reconStats } = useQuery<ReconciliationStats>({
@@ -207,7 +220,9 @@ export function Sidebar() {
       .map((item) =>
         item.href === '/operations/reconciliation' && pendingCount > 0
           ? { ...item, badge: String(pendingCount) }
-          : item,
+          : item.href === '/ai/activity' && waitingCount > 0
+            ? { ...item, badge: String(waitingCount) }
+            : item,
       ),
   }))
     // A group whose items all got filtered out shouldn't render a bare label.

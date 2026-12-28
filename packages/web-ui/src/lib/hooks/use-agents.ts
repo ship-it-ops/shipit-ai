@@ -20,8 +20,9 @@ import {
 
 // Prerequisites change rarely but matter the moment they do (a runner coming
 // up, a migration landing): poll gently while an AI page is open.
-export function useAiStatus() {
+export function useAiStatus(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['ai', 'status'],
     queryFn: fetchAiStatus,
     refetchInterval: 30_000,
@@ -115,13 +116,20 @@ export function useRunTranscript(id: string | null, version: string) {
 
 /** Approvals the signed-in person may see, newest first. */
 export function useApprovals(
-  opts: { status?: ApprovalStatus; limit?: number; offset?: number; enabled?: boolean } = {},
+  opts: {
+    status?: ApprovalStatus;
+    limit?: number;
+    offset?: number;
+    enabled?: boolean;
+    refetchInterval?: number;
+  } = {},
 ) {
-  const { enabled = true, ...filters } = opts;
+  const { enabled = true, refetchInterval, ...filters } = opts;
   return useQuery({
     queryKey: ['approvals', 'list', filters],
     queryFn: () => listApprovals(filters),
     enabled,
+    refetchInterval,
     placeholderData: keepPreviousData,
   });
 }

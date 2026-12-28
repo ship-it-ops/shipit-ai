@@ -145,8 +145,7 @@ export function GrantsMatrix({ grants, tools, onChange, disabled }: GrantsMatrix
         })}
       </div>
       <p className="text-text-muted m-0 text-[12px]">
-        Ask holds a call for a person to approve. Approvals are not available yet, so a tool set to
-        Ask is not offered to the model for now.
+        Ask holds a call until an admin or the agent’s author approves it.
       </p>
     </div>
   );
