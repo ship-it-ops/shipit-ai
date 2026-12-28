@@ -4,6 +4,7 @@
 // set by a hook, so the principal can be an agent without the auth stack.
 import { describe, it, expect, afterEach } from 'vitest';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import rateLimit from '@fastify/rate-limit';
 import type { AuthPrincipal } from '@shipit-ai/shared';
 import { buildCapabilitySet } from '@shipit-ai/shared';
 import claimsRoutes, {
@@ -72,6 +73,8 @@ describe('routes with an agent principal', () => {
 
   async function build(user: AuthPrincipal, services: Record<string, unknown> = {}) {
     server = Fastify();
+    // The manual-write routes count requests through the server's rate limiter.
+    await server.register(rateLimit, { max: 200, timeWindow: '1 minute' });
     server.decorate('neo4jService', {} as never);
     server.decorate('schemaService', {} as never);
     for (const [k, v] of Object.entries(services)) server.decorate(k, v as never);

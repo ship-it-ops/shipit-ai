@@ -19,7 +19,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config, ResolvedProperty, RequestContext, AuthPrincipal } from '@shipit-ai/shared';
 import { buildCapabilitySet } from '@shipit-ai/shared';
 import { RunTokens, type RunRecord, type RunStore } from '@shipit-ai/agents';
-import { createServer } from '../../server.js';
+import { createServer, RATE_LIMIT_PER_ADDRESS_MAX } from '../../server.js';
 import { makeTestConfig, makeTestResolved } from '../test-config.js';
 import { requireCapability } from '../../middleware/require-auth.js';
 import { manualWriteRateKey } from '../../routes/claims.js';
@@ -481,6 +481,47 @@ describe('manual claims routes — rate limit', () => {
     expect(agentStatuses.slice(0, 20).every((s) => s === 200)).toBe(true);
     expect(agentStatuses[20]).toBe(429);
     expect((await writes(21, carol)).every((s) => s === 200)).toBe(true);
+  });
+});
+
+// --- Every request to a manual-write route counts against the per-address
+//     budget the other routes share, whether or not it signs in.
+describe('manual-write routes — per-address budget', () => {
+  let server: FastifyInstance;
+
+  beforeAll(async () => {
+    process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
+    server = await createServer({
+      config: buildAuthConfig(),
+      redis: new RedisMock() as unknown as Redis,
+      resolved: makeTestResolved(),
+      oidcProvider: buildMockOidcProvider(),
+      neo4jService: fakeNeo4j,
+    });
+    await server.ready();
+  });
+  afterAll(async () => {
+    await server.close();
+    delete process.env.SHIPIT_SESSION_SECRET;
+  });
+
+  it('counts requests refused at sign-in, and answers 429 once the address has used its budget', async () => {
+    const edge = { from: 'repo:1', to: 'repo:2', type: 'DEPENDS_ON' };
+    const requests = [
+      { method: 'POST' as const, url: '/api/claims/repo%3A1/team/manual', payload: { value: 'X' } },
+      { method: 'DELETE' as const, url: '/api/claims/repo%3A1/team/manual' },
+      { method: 'POST' as const, url: '/api/relations', payload: edge },
+      { method: 'DELETE' as const, url: '/api/relations', payload: edge },
+    ];
+    const statuses: number[] = [];
+    for (let i = 0; i < RATE_LIMIT_PER_ADDRESS_MAX; i++) {
+      statuses.push((await server.inject(requests[i % requests.length])).statusCode);
+    }
+    expect(statuses.every((s) => s === 401)).toBe(true);
+
+    const res = await server.inject({ method: 'POST', url: '/api/relations', payload: edge });
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error.code).toBe('TOO_MANY_REQUESTS');
   });
 });
 
