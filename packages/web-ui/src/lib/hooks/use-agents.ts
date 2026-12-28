@@ -44,8 +44,11 @@ export function useTools(enabled = true) {
   });
 }
 
-export function useAgents(opts: { includeArchived?: boolean; limit?: number } = {}) {
+export function useAgents(
+  opts: { includeArchived?: boolean; limit?: number; enabled?: boolean } = {},
+) {
   return useQuery({
+    enabled: opts.enabled ?? true,
     queryKey: ['agents', 'list', opts.includeArchived ?? false, opts.limit ?? null],
     queryFn: () => listAgents(opts),
   });

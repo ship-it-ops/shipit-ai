@@ -26,7 +26,14 @@ const { mockUser } = vi.hoisted(() => ({
     capabilities: ['graph:write'] as string[],
   },
 }));
-vi.mock('@/lib/current-user', () => ({ useCurrentUser: () => mockUser }));
+vi.mock('@/lib/current-user', () => ({
+  useCurrentUser: () => mockUser,
+  hasCapability: (u: { capabilities: readonly string[] }, c: string) =>
+    u.capabilities.includes('*') || u.capabilities.includes(c),
+}));
+
+const { useAgentsMock } = vi.hoisted(() => ({ useAgentsMock: vi.fn() }));
+vi.mock('@/lib/hooks/use-agents', () => ({ useAgents: useAgentsMock }));
 
 function claim(overrides: Partial<PropertyClaim> = {}): PropertyClaim {
   return {
@@ -86,6 +93,48 @@ function renderList(data: EntityClaims, opts?: { compact?: boolean }) {
     </QueryClientProvider>,
   );
 }
+
+describe('ClaimList agent claims', () => {
+  beforeEach(() => {
+    mockUser.role = 'member';
+    mockUser.email = 'me@example.com';
+    mockUser.capabilities = ['graph:write', 'agents:read'];
+    useAgentsMock.mockReset();
+    useAgentsMock.mockReturnValue({
+      data: { items: [{ id: 'ag-1', name: 'Catalog Curator' }], total: 1 },
+    });
+  });
+
+  it('names the agent behind an agent claim', () => {
+    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })));
+    expect(screen.getAllByText('agent · Catalog Curator').length).toBeGreaterThan(0);
+    expect(useAgentsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ includeArchived: true, limit: 200, enabled: true }),
+    );
+  });
+
+  it('shows the id when the agent is unknown', () => {
+    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-9' }) })));
+    expect(screen.getAllByText('agent · ag-9').length).toBeGreaterThan(0);
+  });
+
+  it('shows the id and does not ask for agents without agents:read', () => {
+    mockUser.capabilities = ['graph:write'];
+    useAgentsMock.mockReturnValue({ data: undefined });
+    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })));
+    expect(screen.getAllByText('agent · ag-1').length).toBeGreaterThan(0);
+    expect(useAgentsMock).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('offers no revert on an agent’s claim', () => {
+    mockUser.role = 'admin';
+    mockUser.capabilities = ['*'];
+    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })));
+    // header badge + the claim row's source badge
+    expect(screen.getAllByText('agent · Catalog Curator')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /revert/i })).not.toBeInTheDocument();
+  });
+});
 
 describe('ClaimList manual edit affordances', () => {
   beforeEach(() => {
