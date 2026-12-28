@@ -451,6 +451,30 @@ export async function expirePendingApprovals(
   return rows.map((r) => r.run_id).sort();
 }
 
+/** What a call still waiting to run records when its run ends. */
+export const RUN_ENDED_ERROR = {
+  code: 'RUN_ENDED',
+  message: 'The run ended before this call ran.',
+} as const;
+
+/**
+ * Leaves nothing of ended runs pending: their approvals still pending expire
+ * (their calls finish `expired`), and a call still pending, its approval
+ * approved, finishes `failed` with RUN_ENDED, since nothing will run it.
+ *
+ * Called in the transaction that ends the runs, after the write that ended
+ * them: the run first, then its approvals, the order every writer takes.
+ */
+async function settleEndedRuns(client: SqlClient, runIds: string[]): Promise<void> {
+  if (runIds.length === 0) return;
+  await expirePendingApprovals(client, runIds, false);
+  await client.query(
+    `UPDATE tool_calls SET status = 'failed', error = $2::jsonb, finished_at = now()
+      WHERE run_id = ANY($1::uuid[]) AND status = 'pending'`,
+    [runIds, json(RUN_ENDED_ERROR)],
+  );
+}
+
 /**
  * Postgres-backed store for agent runs. The runner is the only writer of a
  * running run: it claims the run with a lease, renews the lease while it works,
@@ -604,14 +628,18 @@ export class RunStore {
    * worker died before it could. Nothing else can: no worker may claim them.
    */
   async cancelAbandoned(): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'cancelled', finished_at = now(), updated_at = now(),
-              lease_owner = NULL, lease_expires_at = NULL
-        WHERE status = 'running' AND cancel_requested AND lease_expires_at < now()
-        RETURNING id`,
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'cancelled', finished_at = now(), updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL
+          WHERE status = 'running' AND cancel_requested AND lease_expires_at < now()
+          RETURNING id`,
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 
   /**
@@ -727,21 +755,26 @@ export class RunStore {
       | { status: 'cancelled'; output?: unknown },
     owner?: string,
   ): Promise<RunRecord | null> {
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET status = $2, output = $3::jsonb, error = $4::jsonb, finished_at = now(),
-              updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
-        WHERE id = $1 AND status IN ${LIVE} AND ($5::text IS NULL OR lease_owner = $5::text)
-        RETURNING *`,
-      [
-        id,
-        outcome.status,
-        json('output' in outcome ? outcome.output : null),
-        json(outcome.status === 'failed' ? outcome.error : null),
-        owner ?? null,
-      ],
-    );
-    if (rows[0]) return toRun(rows[0]);
+    const ended = await this.db.tx(async (client) => {
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = $2, output = $3::jsonb, error = $4::jsonb, finished_at = now(),
+                updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1 AND status IN ${LIVE} AND ($5::text IS NULL OR lease_owner = $5::text)
+          RETURNING *`,
+        [
+          id,
+          outcome.status,
+          json('output' in outcome ? outcome.output : null),
+          json(outcome.status === 'failed' ? outcome.error : null),
+          owner ?? null,
+        ],
+      );
+      if (!rows[0]) return null;
+      await settleEndedRuns(client, [id]);
+      return toRun(rows[0]);
+    });
+    if (ended) return ended;
     await this.throwIfHeldByOther(id, owner);
     return null;
   }
@@ -753,16 +786,21 @@ export class RunStore {
    * never be claimed again, and its next message would leave it queued for good.
    */
   async waitForInput(id: string, owner?: string): Promise<RunRecord | null> {
-    const { rows } = await this.db.query<RunRow>(
-      `UPDATE runs
-          SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'waiting_input' END,
-              finished_at = CASE WHEN cancel_requested THEN now() ELSE finished_at END,
-              updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
-        WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
-        RETURNING *`,
-      [id, owner ?? null],
-    );
-    if (rows[0]) return toRun(rows[0]);
+    const parked = await this.db.tx(async (client) => {
+      const { rows } = await client.query<RunRow>(
+        `UPDATE runs
+            SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'waiting_input' END,
+                finished_at = CASE WHEN cancel_requested THEN now() ELSE finished_at END,
+                updated_at = now(), lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1 AND status = 'running' AND ($2::text IS NULL OR lease_owner = $2::text)
+          RETURNING *`,
+        [id, owner ?? null],
+      );
+      if (!rows[0]) return null;
+      if (rows[0].status === 'cancelled') await settleEndedRuns(client, [id]);
+      return toRun(rows[0]);
+    });
+    if (parked) return parked;
     await this.throwIfHeldByOther(id, owner);
     return null;
   }
@@ -797,7 +835,7 @@ export class RunStore {
             RETURNING *`,
           [id],
         );
-        await expirePendingApprovals(client, [id], false);
+        await settleEndedRuns(client, [id]);
         return toRun(rows[0]!);
       }
       const pending = await client.query(
@@ -882,7 +920,9 @@ export class RunStore {
         const current = await client.query<RunRow>('SELECT * FROM runs WHERE id = $1', [id]);
         return current.rows[0] ? toRun(current.rows[0]) : null;
       }
-      await expirePendingApprovals(client, [id], false);
+      // A run cancelled here has ended; a running one stops at its worker's next check.
+      if (rows[0].status === 'cancelled') await settleEndedRuns(client, [id]);
+      else await expirePendingApprovals(client, [id], false);
       return toRun(rows[0]);
     });
   }
@@ -972,30 +1012,38 @@ export class RunStore {
    * line of defence when a run keeps getting taken over and dying.
    */
   async failStalled(): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'failed', finished_at = now(), updated_at = now(),
-              lease_owner = NULL, lease_expires_at = NULL,
-              error = jsonb_build_object('code', 'INTERNAL',
-                                         'message', 'The run made no progress and was stopped.')
-        WHERE status = 'running'
-          AND updated_at < now() - make_interval(
-                secs => 2 * (definition -> 'limits' ->> 'timeoutSeconds')::integer)
-        RETURNING id`,
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'failed', finished_at = now(), updated_at = now(),
+                lease_owner = NULL, lease_expires_at = NULL,
+                error = jsonb_build_object('code', 'INTERNAL',
+                                           'message', 'The run made no progress and was stopped.')
+          WHERE status = 'running'
+            AND updated_at < now() - make_interval(
+                  secs => 2 * (definition -> 'limits' ->> 'timeoutSeconds')::integer)
+          RETURNING id`,
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 
   /** Closes chat runs nobody has written to for `idleMinutes`. */
   async closeIdleChats(idleMinutes: number): Promise<string[]> {
-    const { rows } = await this.db.query<{ id: string }>(
-      `UPDATE runs
-          SET status = 'succeeded', finished_at = now(), updated_at = now()
-        WHERE status = 'waiting_input' AND mode = 'chat'
-          AND updated_at < now() - make_interval(mins => $1)
-        RETURNING id`,
-      [idleMinutes],
-    );
-    return rows.map((r) => r.id).sort();
+    return this.db.tx(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE runs
+            SET status = 'succeeded', finished_at = now(), updated_at = now()
+          WHERE status = 'waiting_input' AND mode = 'chat'
+            AND updated_at < now() - make_interval(mins => $1)
+          RETURNING id`,
+        [idleMinutes],
+      );
+      const ids = rows.map((r) => r.id).sort();
+      await settleEndedRuns(client, ids);
+      return ids;
+    });
   }
 }

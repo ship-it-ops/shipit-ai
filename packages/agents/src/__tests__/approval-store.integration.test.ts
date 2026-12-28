@@ -8,7 +8,7 @@ import {
 } from '../approval-store.js';
 import type { AgentDefinition } from '../definition.js';
 import { runMigrations } from '../migrate.js';
-import { RunLeaseLostError, RunStore, type RunRecord } from '../run-store.js';
+import { RunLeaseLostError, RunStore, type RunRecord, type RunStatus } from '../run-store.js';
 import { hashToolInput } from '../tool-input-hash.js';
 import {
   createTestDatabase,
@@ -341,12 +341,12 @@ describe.skipIf(!DATABASE_TEST_URL)('ApprovalStore — Postgres integration', ()
     await runs.requestCancel(parked.id);
     expect(await refusal(onParked.id)).toBe('expired');
 
-    // The worker ended the run cancelled before it parked.
+    // The worker ended the run cancelled before it parked: ending it expired the approval.
     const ended = await heldRun();
     const { approval: onEnded } = await openOn(ended.id, 'call_1');
     await runs.finish(ended.id, { status: 'cancelled' }, WORKER);
     expect(await refusal(onEnded.id)).toBe('expired');
-    expect((await runs.listToolCalls(ended.id))[0]!.status).toBe('pending');
+    expect((await runs.listToolCalls(ended.id))[0]!.status).toBe('expired');
 
     // Already decided.
     const decided = await heldRun();
@@ -425,8 +425,9 @@ describe.skipIf(!DATABASE_TEST_URL)('ApprovalStore — Postgres integration', ()
     const expired = (await approvals.get(second.id))!;
     expect(expired.status).toBe('expired');
     expect(expired.decidedAt).not.toBeNull();
+    // Nothing will run the approved call either.
     const calls = await runs.listToolCalls(run.id);
-    expect(calls.map((c) => c.status)).toEqual(['pending', 'expired']);
+    expect(calls.map((c) => c.status)).toEqual(['failed', 'expired']);
     expect(calls[1]).toMatchObject({
       error: { code: 'APPROVAL_EXPIRED', message: 'No one decided on this call in time.' },
     });
@@ -439,6 +440,122 @@ describe.skipIf(!DATABASE_TEST_URL)('ApprovalStore — Postgres integration', ()
       cancelRequested: true,
     });
     expect((await approvals.get(approval.id))!.status).toBe('expired');
+  });
+
+  // When a run ends, by any path, none of its approvals and none of its calls
+  // stays pending: in each case below, one call of the step was approved but
+  // has not run, and the other still waits for a person.
+  const RUN_ENDED = { code: 'RUN_ENDED', message: 'The run ended before this call ran.' };
+  const setRun = (runId: string, assignments: string) =>
+    database.db.query(`UPDATE runs SET ${assignments} WHERE id = $1`, [runId]);
+  const endings: { path: string; status: RunStatus; end: (run: RunRecord) => Promise<unknown> }[] =
+    [
+      {
+        path: 'finish',
+        status: 'failed',
+        end: (run) =>
+          runs.finish(
+            run.id,
+            { status: 'failed', error: { code: 'MODEL_ERROR', message: 'The model failed.' } },
+            WORKER,
+          ),
+      },
+      {
+        path: 'cancelAbandoned',
+        status: 'cancelled',
+        end: async (run) => {
+          await setRun(
+            run.id,
+            `cancel_requested = true, lease_expires_at = now() - interval '1 second'`,
+          );
+          await runs.cancelAbandoned();
+        },
+      },
+      {
+        path: 'failStalled',
+        status: 'failed',
+        end: async (run) => {
+          await setRun(run.id, `updated_at = now() - interval '1 hour'`);
+          await runs.failStalled();
+        },
+      },
+      {
+        path: 'requestCancel',
+        status: 'cancelled',
+        end: async (run) => {
+          await runs.waitForApproval(run.id, WORKER);
+          await runs.requestCancel(run.id);
+        },
+      },
+      {
+        path: 'waitForApproval',
+        status: 'cancelled',
+        end: async (run) => {
+          await setRun(run.id, 'cancel_requested = true');
+          await runs.waitForApproval(run.id, WORKER);
+        },
+      },
+      {
+        path: 'waitForInput',
+        status: 'cancelled',
+        end: async (run) => {
+          await setRun(run.id, 'cancel_requested = true');
+          await runs.waitForInput(run.id, WORKER);
+        },
+      },
+      {
+        path: 'closeIdleChats',
+        status: 'succeeded',
+        end: async (run) => {
+          await setRun(
+            run.id,
+            `status = 'waiting_input', mode = 'chat', lease_owner = NULL,
+             lease_expires_at = NULL, updated_at = now() - interval '2 hours'`,
+          );
+          await runs.closeIdleChats(60);
+        },
+      },
+    ];
+
+  for (const { path, status, end } of endings) {
+    it(`leaves nothing of a run pending once it ends: ${path}`, async () => {
+      const run = await heldRun();
+      const { approval: approved } = await openOn(run.id, 'call_1');
+      const { approval: waiting } = await openOn(run.id, 'call_2');
+      await approvals.decide(approved.id, approve);
+
+      await end(run);
+
+      expect(await statusOf(run.id)).toBe(status);
+      const [ran, asked] = await runs.listToolCalls(run.id);
+      expect(ran).toMatchObject({
+        status: 'failed',
+        error: RUN_ENDED,
+        finishedAt: expect.any(String),
+        approval: { status: 'approved', decidedBy: 'author@example.com' },
+      });
+      expect(asked).toMatchObject({
+        status: 'expired',
+        error: { code: 'APPROVAL_EXPIRED' },
+        finishedAt: expect.any(String),
+        approval: { status: 'expired', decidedAt: expect.any(String) },
+      });
+      expect((await approvals.get(waiting.id))!.status).toBe('expired');
+    });
+  }
+
+  it('finishes the approved calls of a queued run that is cancelled', async () => {
+    const { run, first, second } = await parkedOnTwo();
+    await approvals.decide(first.id, approve);
+    await approvals.decide(second.id, approve);
+    expect(await statusOf(run.id)).toBe('queued');
+
+    expect(await runs.requestCancel(run.id)).toMatchObject({ status: 'cancelled' });
+    const calls = await runs.listToolCalls(run.id);
+    expect(calls.map((c) => [c.status, c.error])).toEqual([
+      ['failed', RUN_ENDED],
+      ['failed', RUN_ENDED],
+    ]);
   });
 
   it('lists approvals newest first, and only those on agents a person created when asked', async () => {
