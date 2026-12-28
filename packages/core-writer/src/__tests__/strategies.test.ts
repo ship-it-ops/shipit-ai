@@ -164,6 +164,76 @@ describe('resolveClaims', () => {
     });
   });
 
+  describe('a person’s claim and an agent’s claim on the same property', () => {
+    const now = new Date('2026-06-01T00:00:00Z');
+    const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+    const agentAt = new Date(now.getTime() - 60 * 60 * 1000);
+    const strategies = [
+      'LATEST_TIMESTAMP',
+      'HIGHEST_CONFIDENCE',
+      'MANUAL_OVERRIDE_FIRST',
+      'AUTHORITATIVE_ORDER',
+    ] as const;
+
+    for (const strategy of strategies) {
+      for (const weeksOlder of [1, 10]) {
+        it(`${strategy}: the person’s value wins when their claim is ${weeksOlder} week(s) older`, () => {
+          const person = makeClaim({
+            value: 'person',
+            source: 'manual:alice@co.com',
+            confidence: 0.95,
+            ingested_at: new Date(agentAt.getTime() - weeksOlder * WEEK_MS).toISOString(),
+          });
+          const agent = makeClaim({
+            value: 'agent',
+            source: 'agent:a1',
+            confidence: 0.9,
+            ingested_at: agentAt.toISOString(),
+          });
+          const result = resolveClaims([person, agent], strategy, 0.01, now);
+          expect(result!.effective_value).toBe('person');
+          // The agent's claim is still recorded among the property's claims.
+          expect(result!.all_claims).toEqual([person, agent]);
+        });
+      }
+    }
+
+    it('a verified claim also wins over a newer agent claim', () => {
+      const verified = makeClaim({
+        value: 'verified',
+        source: 'verified:bob@co.com',
+        confidence: 0.99,
+        ingested_at: '2026-01-01T00:00:00Z',
+      });
+      const agent = makeClaim({
+        value: 'agent',
+        source: 'agent:a1',
+        ingested_at: agentAt.toISOString(),
+      });
+      expect(resolveClaims([verified, agent], 'LATEST_TIMESTAMP', 0.01, now)!.effective_value).toBe(
+        'verified',
+      );
+    });
+
+    it('without a person’s claim, an agent claim still beats a lower-confidence connector', () => {
+      const connector = makeClaim({
+        value: 'connector',
+        source: 'kubernetes',
+        confidence: 0.85,
+        ingested_at: agentAt.toISOString(),
+      });
+      const agent = makeClaim({
+        value: 'agent',
+        source: 'agent:a1',
+        confidence: 0.9,
+        ingested_at: agentAt.toISOString(),
+      });
+      expect(
+        resolveClaims([connector, agent], 'HIGHEST_CONFIDENCE', 0.01, now)!.effective_value,
+      ).toBe('agent');
+    });
+  });
+
   it('returns all_claims in result', () => {
     const claims = [makeClaim(), makeClaim({ source: 'backstage' })];
     const result = resolveClaims(claims, 'HIGHEST_CONFIDENCE');

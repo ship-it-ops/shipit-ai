@@ -26,7 +26,8 @@ export interface SourceReliabilityEntry {
 export const SOURCE_RELIABILITY: Record<string, SourceReliabilityEntry> = {
   verified: { reliability: 0.99, independence_group: 'human', derivesFrom: [], decays: false },
   manual: { reliability: 0.95, independence_group: 'human', derivesFrom: [], decays: false },
-  // An agent's graph edits: trusted below a person's, above every connector.
+  // An agent's graph edits: ranked right after a person's; a person's claim always wins
+  // over an agent's (see resolutionCandidates).
   agent: { reliability: 0.9, independence_group: 'agent', derivesFrom: [], decays: false },
   backstage: {
     reliability: 0.85,
@@ -100,6 +101,25 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
   const entry = getSourceReliability(candidate);
   if (entry.derivesFrom.includes(winnerKey)) return true;
   return independenceGroup(candidate) === independenceGroup(winner);
+}
+
+/**
+ * The claims a resolution strategy may pick from for one property. A person's claim
+ * (`manual:` or `verified:`) always wins over an agent's, whatever the property's
+ * strategy and however old the person's claim, so when one is present the property's
+ * `agent:` claims are left out. Without a person's claim the list is returned as is, and
+ * agent claims compete with connector claims under the strategy.
+ *
+ * Shared by core-writer's `resolveClaims` and api-server's `pickByStrategy`, so the
+ * writer and the read path always pick the same winner.
+ */
+export function resolutionCandidates(claims: PropertyClaim[]): PropertyClaim[] {
+  const hasPersonClaim = claims.some((c) => {
+    const key = sourceKey(c.source);
+    return key === 'manual' || key === 'verified';
+  });
+  if (!hasPersonClaim) return claims;
+  return claims.filter((c) => sourceKey(c.source) !== 'agent');
 }
 
 /**

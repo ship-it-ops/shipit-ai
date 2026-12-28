@@ -6,7 +6,7 @@ import {
   ManualEditValidationError,
   ManualEditNotFoundError,
 } from '../../services/manual-edit-service.js';
-import { ClaimService } from '../../services/claim-service.js';
+import { ClaimService, pickByStrategy } from '../../services/claim-service.js';
 
 const MANUAL_RELIABILITY = getSourceReliability('manual').reliability;
 
@@ -470,5 +470,58 @@ describe('ManualEditService deterministic tie-break', () => {
     const bv = b!.properties.find((p) => p.property_key === 'name')!.effective_value;
     expect(av).toBe('bob'); // freshest wins
     expect(av).toBe(bv); // and it's stable across array order
+  });
+});
+
+// The read path applies the same rule as core-writer's resolver: whatever a property's
+// strategy and however old the person's claim, an agent's claim never becomes effective
+// over a person's.
+describe('pickByStrategy: a person’s claim and an agent’s claim', () => {
+  const now = new Date('2026-06-01T00:00:00Z');
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const agentAt = new Date(now.getTime() - 60 * 60 * 1000);
+  const strategies = [
+    'LATEST_TIMESTAMP',
+    'HIGHEST_CONFIDENCE',
+    'MANUAL_OVERRIDE_FIRST',
+    'AUTHORITATIVE_ORDER',
+  ] as const;
+
+  for (const strategy of strategies) {
+    for (const weeksOlder of [1, 10]) {
+      it(`${strategy}: the person’s value wins when their claim is ${weeksOlder} week(s) older`, () => {
+        const person = claim({
+          value: 'person',
+          source: 'manual:alice@x',
+          confidence: MANUAL_RELIABILITY,
+          ingested_at: new Date(agentAt.getTime() - weeksOlder * WEEK_MS).toISOString(),
+        });
+        const agent = claim({
+          value: 'agent',
+          source: 'agent:a1',
+          confidence: getSourceReliability('agent').reliability,
+          ingested_at: agentAt.toISOString(),
+        });
+        const res = pickByStrategy([person, agent], strategy, now);
+        expect(res.effective).toBe('person');
+        expect(res.winner).toBe(person);
+      });
+    }
+  }
+
+  it('without a person’s claim, an agent claim still beats a lower-confidence connector', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'kubernetes',
+      confidence: 0.85,
+      ingested_at: agentAt.toISOString(),
+    });
+    const agent = claim({
+      value: 'agent',
+      source: 'agent:a1',
+      confidence: getSourceReliability('agent').reliability,
+      ingested_at: agentAt.toISOString(),
+    });
+    expect(pickByStrategy([connector, agent], 'HIGHEST_CONFIDENCE', now).effective).toBe('agent');
   });
 });

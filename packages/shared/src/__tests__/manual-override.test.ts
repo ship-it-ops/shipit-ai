@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { PropertyClaim } from '../index.js';
-import { pickManualOverride, sourceRank, SOURCE_PRIORITY_ORDER } from '../index.js';
+import {
+  pickManualOverride,
+  resolutionCandidates,
+  sourceRank,
+  SOURCE_PRIORITY_ORDER,
+} from '../index.js';
 
 function claim(over: Partial<PropertyClaim>): PropertyClaim {
   return {
@@ -85,5 +90,24 @@ describe('agent claims', () => {
     const github = claim({ source: 'github', value: 'G' });
     expect(pickManualOverride([agent, manual, github])!.value).toBe('M');
     expect(pickManualOverride([github, agent])!.value).toBe('A');
+  });
+});
+
+describe('resolutionCandidates (a person’s claim always wins over an agent’s)', () => {
+  const agent = claim({ source: 'agent:a1', value: 'A', ingested_at: '2026-12-01T00:00:00.000Z' });
+  const github = claim({ source: 'github', value: 'G' });
+
+  it('drops agent claims when a manual claim is present', () => {
+    const manual = claim({ source: 'manual:alice@x', value: 'M' });
+    expect(resolutionCandidates([agent, manual, github])).toEqual([manual, github]);
+  });
+
+  it('drops agent claims when a verified claim is present', () => {
+    const verified = claim({ source: 'verified:bob@x', value: 'V' });
+    expect(resolutionCandidates([verified, agent])).toEqual([verified]);
+  });
+
+  it('keeps agent claims when no person has a claim on the property', () => {
+    expect(resolutionCandidates([github, agent])).toEqual([github, agent]);
   });
 });
