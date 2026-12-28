@@ -1,6 +1,7 @@
 'use client';
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hasCapability, useCurrentUser } from '@/lib/current-user';
 import {
   fetchAiStatus,
   fetchModels,
@@ -10,8 +11,10 @@ import {
   getRunMessages,
   listAgents,
   listAgentVersions,
+  listApprovals,
   listRuns,
   listTriggers,
+  type ApprovalStatus,
   type RunStatus,
 } from '@/lib/agents-api';
 
@@ -97,14 +100,52 @@ export function useRun(id: string | null) {
 
 /**
  * A run's stored transcript and the audit records of its tool calls.
- * `version` is anything that changes when the transcript grows (the number of
- * messages the live stream has delivered), so the records follow it.
+ * `version` is anything that changes when the transcript or a call's status
+ * changes (the number of messages the live stream has delivered, the run's
+ * status), so the records follow it.
  */
-export function useRunTranscript(id: string | null, version: number) {
+export function useRunTranscript(id: string | null, version: string) {
   return useQuery({
     queryKey: ['runs', 'transcript', id, version],
     queryFn: () => getRunMessages(id!),
     enabled: !!id,
     placeholderData: (previous) => previous,
   });
+}
+
+/** Approvals the signed-in person may see, newest first. */
+export function useApprovals(
+  opts: { status?: ApprovalStatus; limit?: number; offset?: number; enabled?: boolean } = {},
+) {
+  const { enabled = true, ...filters } = opts;
+  return useQuery({
+    queryKey: ['approvals', 'list', filters],
+    queryFn: () => listApprovals(filters),
+    enabled,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/**
+ * Whether the signed-in person may decide approvals on an agent's runs: they
+ * hold `approvals:decide` (admins hold everything), or they wrote the agent
+ * (`createdBy` is the author's email).
+ */
+export function useCanDecide(agentCreatedBy: string | undefined): boolean {
+  const user = useCurrentUser();
+  return (
+    hasCapability(user, 'approvals:decide') || (user.email !== '' && agentCreatedBy === user.email)
+  );
+}
+
+/** Reloads what a decision changes: the run, its transcript and the approvals list. */
+export function useRefreshAfterDecision(runId: string | null): () => void {
+  const client = useQueryClient();
+  return () => {
+    if (runId) {
+      void client.invalidateQueries({ queryKey: ['runs', 'transcript', runId] });
+      void client.invalidateQueries({ queryKey: ['runs', 'detail', runId] });
+    }
+    void client.invalidateQueries({ queryKey: ['approvals'] });
+  };
 }

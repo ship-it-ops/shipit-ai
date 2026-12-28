@@ -8,6 +8,7 @@ import { CopilotMessage, ReasoningBlock, ReasoningStep, ToolCallCard } from '@sh
 import type { ToolCallStatus } from '@/lib/agents-api';
 import type { TranscriptItem, TranscriptToolCall } from '@/lib/transcript';
 import { AnswerText } from './answer-text';
+import { ApprovalActions } from './approval-actions';
 
 const STATUS_LABEL: Record<ToolCallStatus, string> = {
   pending: 'waiting for approval',
@@ -30,10 +31,46 @@ function json(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-function CallBody({ call, detail }: { call: TranscriptToolCall; detail: 'compact' | 'full' }) {
+function Approval({
+  call,
+  canDecide,
+  onDecided,
+}: {
+  call: TranscriptToolCall;
+  canDecide: boolean;
+  onDecided?: () => void;
+}) {
+  const approvalId = call.status === 'pending' ? call.record?.approvalId : null;
+  if (!approvalId) return null;
+  return canDecide ? (
+    <ApprovalActions approvalId={approvalId} onDecided={() => onDecided?.()} />
+  ) : (
+    <p className="text-text-muted m-0 text-[12px]">
+      Waiting for an admin or the agent’s author to approve.
+    </p>
+  );
+}
+
+function CallBody({
+  call,
+  detail,
+  canDecide,
+  onDecided,
+}: {
+  call: TranscriptToolCall;
+  detail: 'compact' | 'full';
+  canDecide: boolean;
+  onDecided?: () => void;
+}) {
   const input = json(call.input);
+  const approval = <Approval call={call} canDecide={canDecide} onDecided={onDecided} />;
   if (detail === 'compact') {
-    return input && input !== '{}' ? <span className="font-mono text-[12px]">{input}</span> : null;
+    return (
+      <div className="flex flex-col gap-2">
+        {input && input !== '{}' && <span className="font-mono text-[12px]">{input}</span>}
+        {approval}
+      </div>
+    );
   }
   const record = call.record;
   return (
@@ -57,6 +94,7 @@ function CallBody({ call, detail }: { call: TranscriptToolCall; detail: 'compact
           </pre>
         </details>
       )}
+      {approval}
     </div>
   );
 }
@@ -69,6 +107,10 @@ export interface RunTranscriptProps {
   /** Initials for the person's turns. */
   userInitial?: string;
   emptyText?: string;
+  /** The person may approve or deny a call that waits for approval. */
+  canDecide?: boolean;
+  /** A decision was made; reload the transcript, the run and the approvals. */
+  onDecided?: () => void;
 }
 
 export function RunTranscript({
@@ -77,6 +119,8 @@ export function RunTranscript({
   streaming = false,
   userInitial = 'Y',
   emptyText,
+  canDecide = false,
+  onDecided,
 }: RunTranscriptProps) {
   if (items.length === 0) {
     return emptyText ? <p className="text-text-muted m-0 text-[13px]">{emptyText}</p> : null;
@@ -115,7 +159,12 @@ export function RunTranscript({
                   status={statusText(call)}
                   running={call.status === 'executing' || call.status === 'pending'}
                 >
-                  <CallBody call={call} detail={detail} />
+                  <CallBody
+                    call={call}
+                    detail={detail}
+                    canDecide={canDecide}
+                    onDecided={onDecided}
+                  />
                 </ToolCallCard>
               ))}
               {item.text && <AnswerText text={item.text} />}

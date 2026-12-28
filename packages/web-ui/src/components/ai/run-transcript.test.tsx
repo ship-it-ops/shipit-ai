@@ -1,9 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { axe } from 'vitest-axe';
 import type { ToolCall } from '@/lib/agents-api';
 import type { TranscriptItem } from '@/lib/transcript';
 import { RunTranscript } from './run-transcript';
+
+vi.mock('./approval-actions', () => ({
+  ApprovalActions: ({ approvalId, onDecided }: { approvalId: string; onDecided: () => void }) => (
+    <button onClick={onDecided}>decide {approvalId}</button>
+  ),
+}));
 
 const record: ToolCall = {
   id: 'tc1',
@@ -20,9 +27,28 @@ const record: ToolCall = {
   output: { owners: ['payments'] },
   outputTruncated: false,
   error: null,
+  approvalId: null,
   startedAt: '2026-10-04T00:00:01.000Z',
   finishedAt: '2026-10-04T00:00:01.250Z',
 };
+
+const waiting: TranscriptItem[] = [
+  {
+    kind: 'assistant',
+    seq: 1,
+    reasoning: [],
+    toolCalls: [
+      {
+        callId: 'c2',
+        toolId: 'github.create_issue',
+        input: { title: 'x' },
+        status: 'pending',
+        record: { ...record, callId: 'c2', status: 'pending', approvalId: 'ap1' },
+      },
+    ],
+    text: '',
+  },
+];
 
 const items: TranscriptItem[] = [
   { kind: 'user', seq: 0, text: 'Who owns checkout?' },
@@ -79,6 +105,21 @@ describe('RunTranscript', () => {
   it('says so when there is nothing yet', () => {
     render(<RunTranscript items={[]} emptyText="Ask the agent something to start." />);
     expect(screen.getByText('Ask the agent something to start.')).toBeInTheDocument();
+  });
+
+  it('offers Approve and Deny on a call waiting for a person who can decide', async () => {
+    const onDecided = vi.fn();
+    render(<RunTranscript items={waiting} canDecide onDecided={onDecided} />);
+    await userEvent.click(screen.getByRole('button', { name: 'decide ap1' }));
+    expect(onDecided).toHaveBeenCalled();
+  });
+
+  it('tells a person who cannot decide who can', () => {
+    render(<RunTranscript items={waiting} />);
+    expect(
+      screen.getByText('Waiting for an admin or the agent’s author to approve.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /decide/ })).not.toBeInTheDocument();
   });
 
   it('has no axe violations', async () => {

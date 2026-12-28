@@ -245,8 +245,34 @@ export interface ToolCall {
   output: unknown;
   outputTruncated: boolean;
   error: unknown;
+  /** The approval a pending call waits on. */
+  approvalId: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
+
+/** A tool call that waits for a person, with the agent and call it is about. */
+export interface Approval {
+  id: string;
+  runId: string;
+  toolCallId: string;
+  summary: string;
+  inputHash: string;
+  status: ApprovalStatus;
+  requestedAt: string;
+  expiresAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reason: string | null;
+  agentId: string;
+  agentName: string;
+  agentCreatedBy: string;
+  toolId: string;
+  service: string | null;
+  effect: ToolEffect | null;
+  input: unknown;
 }
 
 export interface StartRunInput {
@@ -443,6 +469,16 @@ export const sendRunMessage = (id: string, text: string) =>
 
 export const cancelRun = (id: string) =>
   request<Run>(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+
+export const listApprovals = (
+  opts: { status?: ApprovalStatus; limit?: number; offset?: number } = {},
+) => request<Page<Approval>>(`/api/approvals${query(opts)}`);
+
+export const decideApproval = (id: string, decision: 'approve' | 'deny', reason?: string) =>
+  request<{ approval: Approval }>(`/api/approvals/${encodeURIComponent(id)}/decision`, {
+    method: 'POST',
+    body: reason === undefined ? { decision } : { decision, reason },
+  });
 
 /** The live stream's URL; see run-stream.ts. */
 export const runStreamUrl = (id: string) => `${API_URL}/api/runs/${encodeURIComponent(id)}/stream`;

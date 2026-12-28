@@ -29,6 +29,7 @@ function record(callId: string, patch: Partial<ToolCall> = {}): ToolCall {
     output: {},
     outputTruncated: false,
     error: null,
+    approvalId: null,
     startedAt: '2026-10-04T00:00:01.000Z',
     finishedAt: '2026-10-04T00:00:01.250Z',
     ...patch,
