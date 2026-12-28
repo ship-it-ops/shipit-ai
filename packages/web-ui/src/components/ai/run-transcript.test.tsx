@@ -186,6 +186,7 @@ describe('RunTranscript', () => {
       },
     ];
     const { container } = render(<RunTranscript items={bare} />);
+    // ToolCallCard wraps any body it is given in a <pre>, so no <pre> means no body was passed.
     expect(container.querySelector('pre')).toBeNull();
   });
 
