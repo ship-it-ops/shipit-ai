@@ -138,15 +138,14 @@ export function useApprovals(
 }
 
 /**
- * Whether the signed-in person may decide approvals on an agent's runs: they
- * hold `approvals:decide` (admins hold everything), or they wrote the agent
- * (`createdBy` is the author's email).
+ * Whether the signed-in person may decide approvals on an agent's runs, by the
+ * server's rule: they hold `approvals:decide` (admins hold everything), or they
+ * wrote the agent (`createdBy` is the author's email) and hold `agents:run`.
  */
 export function useCanDecide(agentCreatedBy: string | undefined): boolean {
   const user = useCurrentUser();
-  return (
-    hasCapability(user, 'approvals:decide') || (user.email !== '' && agentCreatedBy === user.email)
-  );
+  if (hasCapability(user, 'approvals:decide')) return true;
+  return user.email !== '' && agentCreatedBy === user.email && hasCapability(user, 'agents:run');
 }
 
 /**

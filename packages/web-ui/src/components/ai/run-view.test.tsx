@@ -292,6 +292,25 @@ describe('RunView', () => {
     expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
   });
 
+  it('offers no decision to the agent’s author without agents:run', async () => {
+    user = { ...user, capabilities: ['agents:read'] };
+    vi.mocked(getAgent).mockResolvedValue({
+      id: 'a1',
+      name: 'Graph assistant',
+      createdBy: 'ada@example.com',
+    } as Agent);
+    vi.mocked(getRun).mockResolvedValue({ ...RUN, status: 'waiting_approval', finishedAt: null });
+    vi.mocked(getRunMessages).mockResolvedValue({
+      messages: MESSAGES.slice(0, 2),
+      toolCalls: [{ ...CALL, status: 'pending', approvalId: 'ap1' }],
+    });
+    view();
+    expect(
+      await screen.findByText('Waiting for an admin or the agent’s author to approve.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
   it('says so when the run does not exist', async () => {
     vi.mocked(getRun).mockRejectedValue(
       new AgentApiError('Run r1 not found', { status: 404, code: 'NOT_FOUND' }),

@@ -1,5 +1,6 @@
 // The approvals API against a real Postgres, with a recording stand-in for the
 // BullMQ queue. Approvals are opened through the store, as the runner does.
+import { randomBytes } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import RedisMock from 'ioredis-mock';
 import type { Redis } from 'ioredis';
@@ -9,6 +10,7 @@ import {
   AgentStore,
   ApprovalStore,
   RunStore,
+  RunTokens,
   hashToolInput,
   type AgentDefinition,
   type ApprovalRecord,
@@ -98,19 +100,26 @@ const stubOidc = {
 } as unknown as OidcProvider;
 
 // Bearer tokens stand in for signed-in people with given capabilities.
-const PRINCIPALS: Record<string, string[]> = {
-  author: ['agents:read', 'agents:write'],
-  other: ['agents:read'],
-  noread: [],
-  approver: ['agents:read', 'approvals:decide'],
-  boss: ['*'],
+const PRINCIPALS: Record<string, { email: string; scopes: string[] }> = {
+  author: { email: 'author@example.com', scopes: ['agents:read', 'agents:run'] },
+  // The same person, through a token minted without agents:run.
+  'author-graph-only': { email: 'author@example.com', scopes: ['agents:read', 'graph:read'] },
+  other: { email: 'other@example.com', scopes: ['agents:read', 'agents:run'] },
+  noread: { email: 'noread@example.com', scopes: [] },
+  approver: { email: 'approver@example.com', scopes: ['agents:read', 'approvals:decide'] },
+  boss: { email: 'boss@example.com', scopes: ['*'] },
+  // A principal without an email.
+  blank: { email: '', scopes: ['agents:read', 'agents:run'] },
 };
 const tokenService = {
-  validate: async (plaintext: string) =>
-    PRINCIPALS[plaintext]
-      ? { id: plaintext, ownerEmail: `${plaintext}@example.com`, scopes: PRINCIPALS[plaintext] }
-      : null,
+  validate: async (plaintext: string) => {
+    const principal = PRINCIPALS[plaintext];
+    return principal
+      ? { id: plaintext, ownerEmail: principal.email, scopes: principal.scopes }
+      : null;
+  },
 } as unknown as TokenService;
+const runTokens = RunTokens.fromBase64Key(randomBytes(32).toString('base64'))!;
 
 describe.skipIf(!DATABASE_TEST_URL)('approvals routes — Postgres integration', () => {
   let database: TestDatabase;
@@ -119,6 +128,7 @@ describe.skipIf(!DATABASE_TEST_URL)('approvals routes — Postgres integration',
   let approvals: ApprovalStore;
   let authorAgentId: string;
   let otherAgentId: string;
+  let unownedAgentId: string;
   const queue = new RecordingQueue();
   let status: AiStatus = AVAILABLE;
   const aiStatus = { status: async () => status } as unknown as AiStatusService;
@@ -145,6 +155,9 @@ describe.skipIf(!DATABASE_TEST_URL)('approvals routes — Postgres integration',
         actor: 'someone@example.com',
       })
     ).id;
+    unownedAgentId = (
+      await agents.create({ slug: 'unowned', name: 'Unowned', definition, actor: '' })
+    ).id;
     process.env.SHIPIT_SESSION_SECRET = SIGNING_SECRET;
     server = await createServer({
       config: authConfig(),
@@ -156,6 +169,7 @@ describe.skipIf(!DATABASE_TEST_URL)('approvals routes — Postgres integration',
       runStore: runs,
       approvalStore: approvals,
       runQueue: queue,
+      runTokens,
       aiStatus,
     });
     await server.ready();
@@ -305,6 +319,64 @@ describe.skipIf(!DATABASE_TEST_URL)('approvals routes — Postgres integration',
     expect((await approvals.get(approval.id))!.status).toBe('pending');
     expect((await runs.get(run.id))!.status).toBe('waiting_approval');
     expect(queue.enqueued).toEqual([]);
+  });
+
+  it('refuses a decision from the agent’s creator through a token without agents:run', async () => {
+    const { run, approval } = await parked();
+    const res = await decide('author-graph-only', approval.id, { decision: 'approve' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+    expect((await approvals.get(approval.id))!.status).toBe('pending');
+    expect((await runs.get(run.id))!.status).toBe('waiting_approval');
+    expect(queue.enqueued).toEqual([]);
+    expect((await list('author-graph-only')).json()).toEqual({ items: [], total: 0 });
+  });
+
+  it('lets the agent’s creator holding agents:run decide', async () => {
+    const { approval } = await parked();
+    const res = await decide('author', approval.id, { decision: 'deny' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().approval).toMatchObject({
+      status: 'denied',
+      decidedBy: 'author@example.com',
+    });
+  });
+
+  it('refuses a decision from an agent', async () => {
+    // An agent whose creator is not recorded, and a running run of it: its run
+    // token signs in as that agent.
+    const { approval } = await parked(unownedAgentId);
+    const other = await runs.create({
+      agentId: unownedAgentId,
+      agentVersion: 1,
+      definition,
+      triggerKind: 'manual',
+      triggeredBy: 'member@example.com',
+      mode: 'task',
+      input: { text: 'Another task.' },
+      messages: [{ role: 'user', content: 'Another task.' }],
+    });
+    await runs.claim(other.id, WORKER, 60);
+    const res = await server.inject({
+      method: 'POST',
+      url: `/api/approvals/${approval.id}/decision`,
+      headers: { authorization: `Bearer ${runTokens.mint(other.id)}` },
+      payload: { decision: 'approve' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+    expect((await approvals.get(approval.id))!.status).toBe('pending');
+  });
+
+  it('never takes a principal without an email for an agent’s creator', async () => {
+    const { approval } = await parked(unownedAgentId);
+    const res = await decide('blank', approval.id, { decision: 'approve' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('FORBIDDEN');
+    expect((await approvals.get(approval.id))!.status).toBe('pending');
+    expect((await list('blank')).json()).toEqual({ items: [], total: 0 });
+    // A holder of approvals:decide still sees and decides it.
+    expect((await list('approver')).json().total).toBe(1);
   });
 
   it('answers 404 for an unknown approval', async () => {
