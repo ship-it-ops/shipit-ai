@@ -1052,7 +1052,8 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
   as canonical JSON. The loop hashes again before running an approved call and fails the
   call if the hashes differ.
 - **Who decides (D3).** A principal holding `approvals:decide` (admins hold `*`) or the
-  creator of the run's agent. `GET /api/approvals` lists only what the caller may decide.
+  creator of the run's agent while holding `agents:run` (R13). `GET /api/approvals` lists
+  only what the caller may decide.
 - **When a run resumes (D4).** Only when no approval of the run is pending. A denial may
   carry a reason of up to 500 characters, which the model receives.
 - **Expiry (D5).** `ai.approvals.ttlHours` (default 24). The runner's housekeeping sweep
@@ -1064,7 +1065,8 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **The agent principal (D8).** `agent:<agentId>`, capabilities `graph:read` and
   `graph:write`; manual writes are limited to 20 a minute per agent.
 - **The agent claim source (D9).** `agent:<agentId>`, reliability 0.9, ranked right after
-  `manual`. It beats connectors and loses to `verified` and `manual`.
+  `manual`. It always loses to `verified` and `manual` (R12) and beats connectors under
+  manual-override-first and authoritative-order resolution.
 - **An agent edits only its own (D10).** It reverts its own claims and removes only the
   relations it added.
 - **Audit (D11).** An agent's edit event has the agent as actor and the run's id.
@@ -1088,6 +1090,29 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **Agent claims and review (R10).** They are stored at the agent source's reliability
   (0.9) and take no part in the verification review queue, either as the override checked
   or as a contradicting claim.
+- **A person's claim over an agent's (R12).** When a property has a person's claim
+  (`manual:` or `verified:`), its agent claims are left out before the resolution strategy
+  runs, so the person's value wins under every strategy, however old their claim. Without
+  a person's claim, agent claims compete with connector claims under the property's
+  strategy: under latest-timestamp or highest-confidence a fresher or stronger connector
+  claim can win. People against connectors is unchanged.
+  The rule lives in `@shipit-ai/shared` (`resolutionCandidates`), used by both the writer
+  and the API's read path.
+- **Who decides, in detail (R13).** A holder of `approvals:decide`, or the agent's creator
+  while holding `agents:run`: a token of the creator minted without it cannot decide. An
+  agent principal never decides, and an empty email never matches a creator.
+  `GET /api/approvals` lists for each caller only what they may decide, and nothing to a
+  caller who may decide none.
+- **When a run ends (R14).** However a run ends (finished, cancelled by a person or by
+  housekeeping, failed as stalled, or a chat closed as idle), in the same transaction its
+  pending approvals expire, their calls finishing `expired` with `APPROVAL_EXPIRED`, and an
+  approved call it had not run finishes `failed` with `RUN_ENDED` ("The run ended before
+  this call ran."). Nothing of an ended run stays pending or can be decided.
+- **What a person sees of a decision.** The Approvals tab shows each call's service and
+  effect, and its full input on demand beside the summary. `GET /api/runs/:id/messages`
+  returns each tool call with its approval's `status`, `decidedBy`, `decidedAt` and
+  `reason` (null for a call that did not ask); the run view says "Approved by …",
+  "Denied by …" with the reason, or "Expired" on each call that asked.
 - **Human-only verification.** The verify and review-resolve routes refuse an agent.
 - **Missing tools.** A call whose approval is still pending waits for that decision even if
   its tool has left the runner's catalog. Once approved, it fails as an unknown tool. A
