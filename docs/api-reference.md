@@ -251,6 +251,23 @@ An agent definition is `{ instructions, model, effort?, limits: { maxSteps, maxT
 
 A run record is `{ id, agentId, agentVersion, definition, parentRunId, rootRunId, depth, triggerKind, triggeredBy, triggerId, sourceRunId, chainDepth, mode, writePolicy, status, input, output, error, inputTokens, outputTokens, steps, cancelRequested, warnings[], createdAt, startedAt, finishedAt, updatedAt }` with status `queued | running | waiting_approval | waiting_input | succeeded | failed | cancelled`. `triggerKind` says what started it: `manual`, `api` (a token), `schedule`, `webhook` or `run_completed`. A run a trigger started has `triggeredBy: "trigger:<id>"`; one that followed another run also has that run in `sourceRunId`.
 
+### Approvals
+
+A tool call that an agent's grants mark `ask` is stored as a pending approval, and its run waits (`waiting_approval`) until every approval of the step is decided. An approval nobody decides expires after `ai.approvals.ttlHours` (default 24); cancelling a run expires its pending approvals. An approval binds to the input that was shown: the call runs only with that input.
+
+| Method | Path                          | Who               | What it does                    | Request / response                                                                                                                                                                                                             |
+| ------ | ----------------------------- | ----------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/approvals`              | cap `agents:read` | Approvals the caller may decide | `status?` (default `pending`), `limit?`, `offset?` → newest first                                                                                                                                                              |
+| POST   | `/api/approvals/:id/decision` | cap `agents:read` | Approves or denies one call     | `{ decision: 'approve' \| 'deny', reason?: string }` (reason up to 500 characters) → `200 { approval }`; `403 FORBIDDEN`; `404 NOT_FOUND`; `409 APPROVAL_NOT_PENDING` + `status`; `400 VALIDATION_ERROR`; `503 AI_UNAVAILABLE` |
+
+Deciding needs cap `approvals:decide` (admins hold `*`) or being the creator of the run's agent. A denial's reason goes to the model.
+
+### Graph write tools
+
+`GET /api/tools` lists four graph write tools beside the read tools: `graph.set_property`, `graph.revert_property` and `graph.add_relation` (`write`), and `graph.remove_relation` (`delete`, which always asks). They are agent-platform tools only; external MCP clients do not see them. The runner offers one only when the agent's grants allow it and the runner has `SHIPIT_AGENT_PLATFORM_KEY` and `ai.runner.apiUrl` (`SHIPIT_INTERNAL_API_URL`).
+
+Each tool calls the [claims routes](#claims-conflicts-and-relations-neo4j) as the agent, with a run token (`shipit_run_<runId>.<mac>`) that is valid only while its run is `running`. The edit is a claim under source `agent:<agentId>`, stored at reliability 0.9 and ranked right after `manual`: a person's manual or verified claim wins over it, and it wins over connectors under manual-override-first resolution. An agent reverts and removes only its own claims and edges. The audit event records the agent as actor and the run's id. Manual writes are limited to 20 a minute per agent. Verification and review decisions are for people: those routes refuse an agent.
+
 ### Triggers
 
 A trigger starts an agent's published version as a task run without a person. Triggers are stored and edited with the database alone; firing one also needs what running an agent needs.
