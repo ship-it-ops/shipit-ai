@@ -3,9 +3,9 @@ type: status
 status: active
 created: 2026-12-27
 updated: 2026-12-28
-summary: Milestone 3a is built, reviewed and checked by hand on agents-approvals; next is a pull request when the owner asks, then the 3b and 3c plans
+summary: Milestone 3a is built, reviewed and checked by hand on agents-approvals; pull request #168 is open, a merge only when the owner asks; then the 3b and 3c plans
 branch: agents-approvals
-done_when: branch:agents-approvals
+done_when: pr:168
 paths:
   [
     docs/superpowers/plans/2026-12-26-agents-approvals.md,
@@ -20,7 +20,7 @@ paths:
   ]
 ---
 
-# Agents Milestone 3a (approvals and graph edits): built, reviewed and checked by hand on agents-approvals; a pull request waits for the owner
+# Agents Milestone 3a (approvals and graph edits): built, reviewed and checked by hand; pull request #168 is open
 
 ## What is done
 
@@ -56,9 +56,10 @@ paths:
 
 ## What is left, in order
 
-1. A pull request from `agents-approvals`, only when the owner asks; a merge only when asked,
-   on GitHub ([integrate-through-pull-requests](../instructions/integrate-through-pull-requests.md)).
-   Watch the Neo4j suites in its CI run.
+1. Pull request #168 (`agents-approvals` into `main`) was opened on 2026-12-28 at the owner's
+   request; check its state with `gh pr view 168`. Watch the Neo4j suites in its CI run. A
+   merge only when the owner asks, on GitHub
+   ([integrate-through-pull-requests](../instructions/integrate-through-pull-requests.md)).
 2. Seen in the check by hand, not fixed: at about 1370 px wide the Approvals table is wider
    than the page, so Deny and "Open run" sit behind a horizontal scroll.
 3. Not confirmed against a live model: a Claude model accepting the write tools' strict input
