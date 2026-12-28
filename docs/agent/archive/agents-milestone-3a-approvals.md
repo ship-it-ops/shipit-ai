@@ -1,9 +1,9 @@
 ---
 type: status
-status: active
+status: completed
 created: 2026-12-27
 updated: 2026-12-28
-summary: Milestone 3a is built, reviewed and checked by hand on agents-approvals; pull request #168 is open, a merge only when the owner asks; then the 3b and 3c plans
+summary: Milestone 3a was built, reviewed, checked by hand and merged in pull request #168; what it left open is listed; next are the 3b and 3c plans
 branch: agents-approvals
 done_when: pr:168
 paths:
@@ -20,23 +20,24 @@ paths:
   ]
 ---
 
-# Agents Milestone 3a (approvals and graph edits): built, reviewed and checked by hand; pull request #168 is open
+# Agents Milestone 3a (approvals and graph edits): built, reviewed, checked by hand and merged in pull request #168
+
+> Completed: pull request #168 is merged
 
 ## What is done
 
 - All 11 tasks of `docs/superpowers/plans/2026-12-26-agents-approvals.md` are built on
   `agents-approvals`, each with its own review and fix rounds, then a whole-branch review and
-  one fix wave. When this was updated the branch had been pushed at `6790aa9` plus this
-  note's commit; check with `git ls-remote --heads origin agents-approvals`.
+  one fix wave. The branch was squash-merged as pull request #168 (`725efe6` on `main`) on
+  2026-12-28 and deleted.
 - Decisions taken while building it that settle the spec's text are in the spec's section
   "As built in Milestone 3a" (D1 to D14, then R6, R7, R9, R10, R12, R13, R14 and the rest).
   The most visible: a person's claim on a property always wins over an agent's, under every
   resolution strategy (R12); an agent's creator needs `agents:run` to decide its approvals
   (R13); a run that ends leaves no approval or call pending (R14).
-- On `6790aa9`: build, typecheck, every unit suite, lint and format pass; the Postgres and
+- On the branch's last head before the merge: build, typecheck, every unit suite, lint and format pass; the Postgres and
   Redis integration suites pass (agents 143, agent-runner 92, api-server 125). The Neo4j
-  suites, including new cases for agent claims, have not run yet: CI runs them on a pull
-  request.
+  suites, including new cases for agent claims, passed in pull request #168's CI.
 - The check by hand (Task 11 Step 2) passed on 2026-12-28 on an isolated stack with Gemini:
   a write granted Ask parks the run; approve and deny from the transcript and from Activity →
   Approvals; the agent's claim in the Claim Explorer; a person's edit winning, also over a
@@ -54,17 +55,13 @@ paths:
 - The plan's decisions D1 to D14 were the plan author's; the owner has not reviewed them one
   by one.
 
-## What is left, in order
+## What it left open
 
-1. Pull request #168 (`agents-approvals` into `main`) was opened on 2026-12-28 at the owner's
-   request; check its state with `gh pr view 168`. Watch the Neo4j suites in its CI run. A
-   merge only when the owner asks, on GitHub
-   ([integrate-through-pull-requests](../instructions/integrate-through-pull-requests.md)).
-2. Seen in the check by hand, not fixed: at about 1370 px wide the Approvals table is wider
+1. Seen in the check by hand, not fixed: at about 1370 px wide the Approvals table is wider
    than the page, so Deny and "Open run" sit behind a horizontal scroll.
-3. Not confirmed against a live model: a Claude model accepting the write tools' strict input
+2. Not confirmed against a live model: a Claude model accepting the write tools' strict input
    schemas. The project's Claude quota answered 429 on 2026-12-28, as it did in October.
-4. Then the plans for 3b (connections and external MCP servers) and 3c (the GitHub actions
+3. Then the plans for 3b (connections and external MCP servers) and 3c (the GitHub actions
    App and its tools).
 
 ## What the next person needs to know
