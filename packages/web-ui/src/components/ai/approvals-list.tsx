@@ -1,8 +1,9 @@
 'use client';
 
 // The Approvals tab of Activity: the tool calls waiting for a person, newest
-// first, each with its decision buttons. The server lists only what the caller
-// may decide.
+// first, each with its service and effect, its full input (the exact input an
+// approval binds) and its decision buttons. The server lists only what the
+// caller may decide.
 import { useState } from 'react';
 import Link from 'next/link';
 import { Banner, Button, DataTable, EmptyState, Spinner } from '@ship-it-ui/ui';
@@ -12,6 +13,10 @@ import { useApprovals, useRefreshAfterDecision } from '@/lib/hooks/use-agents';
 import { ApprovalActions } from './approval-actions';
 
 const PAGE_SIZE = 50;
+
+function formatInput(input: unknown): string {
+  return typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+}
 
 function Decide({ approval }: { approval: Approval }) {
   const refresh = useRefreshAfterDecision(approval.runId);
@@ -62,9 +67,30 @@ export function ApprovalsList() {
             {
               key: 'tool',
               header: 'Tool',
-              cell: (a) => <span className="font-mono text-[12px]">{a.toolId}</span>,
+              cell: (a) => (
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-mono text-[12px]">{a.toolId}</span>
+                  <span className="text-text-muted text-[12px]">
+                    {a.service ?? 'unknown service'} · {a.effect ?? 'unknown effect'}
+                  </span>
+                </div>
+              ),
             },
-            { key: 'input', header: 'Input', cell: (a) => a.summary },
+            {
+              key: 'input',
+              header: 'Input',
+              cell: (a) => (
+                <div className="flex flex-col gap-1">
+                  <span>{a.summary}</span>
+                  <details>
+                    <summary className="cursor-pointer text-[12px]">Full input</summary>
+                    <pre className="bg-panel-2 m-0 mt-1 max-h-80 overflow-auto rounded p-2 font-mono text-[12px] break-all whitespace-pre-wrap">
+                      {formatInput(a.input)}
+                    </pre>
+                  </details>
+                </div>
+              ),
+            },
             {
               key: 'expires',
               header: 'Expires',

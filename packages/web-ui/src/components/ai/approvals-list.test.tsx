@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'vitest-axe';
 import { renderWithQuery } from '@/test/render-with-query';
@@ -61,6 +61,40 @@ describe('ApprovalsList', () => {
     expect(screen.getAllByText('Triage')).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(2);
     expect(listApprovals).toHaveBeenCalledWith({ status: 'pending', limit: 50, offset: 0 });
+  });
+
+  it('shows the service, effect and full input of a call before its Approve button', async () => {
+    const input = {
+      entityId: 'shipit://logical-service/default/payments',
+      propertyKey: 'description',
+      value: 'Handles card payments. '.repeat(30),
+    };
+    const summary = `${JSON.stringify(input).slice(0, 299)}…`;
+    vi.mocked(listApprovals).mockResolvedValue({
+      items: [
+        approval({
+          toolId: 'graph.set_property',
+          service: 'graph',
+          effect: 'write',
+          input,
+          summary,
+        }),
+      ],
+      total: 1,
+    });
+    const { container } = renderWithQuery(<ApprovalsList />);
+    await screen.findByText(summary);
+    const row = screen.getAllByRole('row')[1];
+    expect(row).toHaveTextContent('graph · write');
+
+    await userEvent.click(within(row).getByText('Full input'));
+    const full = within(row).getByText(
+      (_, el) => el?.tagName === 'PRE' && el.textContent === JSON.stringify(input, null, 2),
+    );
+    expect(full).toBeVisible();
+    const approve = within(row).getByRole('button', { name: 'Approve' });
+    expect(full.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axe(container)).toHaveNoViolations();
   });
 
   it('removes an approval from the list once decided', async () => {
