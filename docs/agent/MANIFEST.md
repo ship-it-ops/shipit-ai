@@ -3,10 +3,6 @@
 <!-- Generated from the notes' frontmatter by ship-agent-context (`agent_context.py index`).
      Do not edit by hand; if this file conflicts in a merge, regenerate it. -->
 
-## Unfinished work
-
-- [agents-milestone-3a-approvals](status/agents-milestone-3a-approvals.md) — Milestone 3a is built, reviewed and checked by hand on agents-approvals; pull request #168 is open, a merge only when the owner asks; then the 3b and 3c plans
-
 ## Instructions
 
 - [integrate-through-pull-requests](instructions/integrate-through-pull-requests.md) — Integrate a branch into main only through a pull request: never merge into main locally; the pull request runs its checks and is merged from there.
