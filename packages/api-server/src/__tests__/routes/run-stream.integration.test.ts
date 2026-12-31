@@ -42,15 +42,18 @@ interface SseEvent {
   data: unknown;
 }
 
-/** Reads server-sent events from a streaming response until `stop` says so. */
+/**
+ * Reads server-sent events from a streaming response until `stop` says so.
+ * Pass `events` to watch them arrive while the read is still going.
+ */
 async function readEvents(
   res: Response,
   stop: (events: SseEvent[]) => boolean,
   ms = 5_000,
+  events: SseEvent[] = [],
 ): Promise<SseEvent[]> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
-  const events: SseEvent[] = [];
   let buffer = '';
   const deadline = Date.now() + ms;
   while (!stop(events)) {
@@ -73,6 +76,15 @@ async function readEvents(
   }
   await reader.cancel();
   return events;
+}
+
+/** Waits for the stream to deliver the message with this sequence number. */
+async function delivered(events: SseEvent[], seq: number, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!events.some((e) => e.event === 'message' && e.id === String(seq))) {
+    if (Date.now() > deadline) throw new Error(`timed out; got ${JSON.stringify(events)}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 describe.skipIf(!DATABASE_TEST_URL)('GET /api/runs/:id/stream', () => {
@@ -134,31 +146,37 @@ describe.skipIf(!DATABASE_TEST_URL)('GET /api/runs/:id/stream', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
 
-    const reading = readEvents(res, (events) => events.some((e) => e.event === 'end'));
-    // Let the replay go out before the runner "works".
-    await new Promise((r) => setTimeout(r, 100));
+    const events: SseEvent[] = [];
+    const reading = readEvents(res, (all) => all.some((e) => e.event === 'end'), 5_000, events);
+    // The replay goes out before the runner "works".
+    await delivered(events, 0);
     await runs.claim(run.id, 'w', 60);
     await runs.appendMessages(run.id, [{ role: 'assistant', content: 'team-a' }], 'w');
     announce({ runId: run.id, seq: 1 });
+    // The stream reads the run when it hears of a change. Finishing before it
+    // has would end the stream without it ever showing the run as running.
+    await delivered(events, 1);
     await runs.finish(run.id, { status: 'succeeded', output: { text: 'team-a' } }, 'w');
     announce({ runId: run.id, status: 'succeeded' });
     // An event for another run never reaches this stream.
     announce({ runId: '00000000-0000-0000-0000-000000000000', seq: 9 });
 
-    const events = await reading;
+    await reading;
     expect(events.map((e) => [e.event, e.id ?? null])).toEqual([
       ['run', null],
       ['message', '0'],
+      ['run', null],
       ['message', '1'],
       ['run', null],
       ['end', null],
     ]);
     expect(events[0]!.data).toMatchObject({ id: run.id, status: 'queued' });
-    expect(events[2]!.data).toMatchObject({
+    expect(events[2]!.data).toMatchObject({ id: run.id, status: 'running' });
+    expect(events[3]!.data).toMatchObject({
       seq: 1,
       content: { role: 'assistant', content: 'team-a' },
     });
-    expect(events[3]!.data).toMatchObject({ status: 'succeeded', output: { text: 'team-a' } });
+    expect(events[4]!.data).toMatchObject({ status: 'succeeded', output: { text: 'team-a' } });
   });
 
   it('answers a browser on another origin with CORS headers, so it may read the stream', async () => {
