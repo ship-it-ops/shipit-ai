@@ -159,7 +159,7 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
     expect(resolutionCandidates([older, github, agent])).toEqual([agent]);
   });
 
-  it('still lets a person’s claim win over an agent’s and a connector’s', () => {
+  it('drops agent claims when a person’s claim exists, whatever the connector data’s age', () => {
     const manual = claim({
       source: 'manual:alice@x',
       value: 'M',
@@ -173,5 +173,19 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
     const github = claim({ value: 'G' });
     const k8s = claim({ source: 'kubernetes', value: 'K' });
     expect(resolutionCandidates([github, k8s])).toEqual([github, k8s]);
+  });
+
+  it('lets a current agent claim join a merged set, not replace it', () => {
+    const github = claim({ value: 'G', ingested_at: '2026-06-01T00:00:00.000Z' });
+    expect(resolutionCandidates([github, agent], 'MERGE_SET')).toEqual([github, agent]);
+  });
+
+  it('drops an older agent claim from a merged set once the connector’s set changes', () => {
+    const github = claim({
+      value: 'G',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-15T00:00:00.000Z',
+    });
+    expect(resolutionCandidates([github, agent], 'MERGE_SET')).toEqual([github]);
   });
 });

@@ -550,7 +550,7 @@ function pairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
-/** A claim that overrides connectors: `manual:`, `verified:` or an agent's `agent:`. */
+/** A claim written by a person or an agent, not a connector: `manual:`, `verified:` or `agent:`. */
 function isOverrideClaim(claim: PropertyClaim): boolean {
   const key = sourceKey(claim.source);
   return key === 'manual' || key === 'verified' || key === 'agent';

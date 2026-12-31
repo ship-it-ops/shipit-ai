@@ -289,4 +289,46 @@ describe('resolveClaims', () => {
       });
     }
   });
+
+  describe('an agent’s edit under LATEST_TIMESTAMP and MERGE_SET', () => {
+    const agentAt = '2026-06-10T00:00:00.000Z';
+    const now = new Date('2026-06-21T00:00:00Z');
+
+    it('LATEST_TIMESTAMP: a connector value re-written after the edit but unchanged loses to the agent', () => {
+      const connector = makeClaim({
+        value: 'connector',
+        source: 'github',
+        ingested_at: '2026-06-20T00:00:00.000Z',
+        value_since: '2026-06-01T00:00:00.000Z',
+      });
+      const agent = makeClaim({ value: 'agent', source: 'agent:a1', ingested_at: agentAt });
+      expect(
+        resolveClaims([connector, agent], 'LATEST_TIMESTAMP', 0.01, now)!.effective_value,
+      ).toBe('agent');
+    });
+
+    it('MERGE_SET: a current agent claim joins the connector values', () => {
+      const connector = makeClaim({
+        value: 'connector',
+        source: 'github',
+        ingested_at: '2026-06-01T00:00:00.000Z',
+      });
+      const agent = makeClaim({ value: 'agent', source: 'agent:a1', ingested_at: agentAt });
+      const result = resolveClaims([connector, agent], 'MERGE_SET', 0.01, now)!;
+      expect([...(result.effective_value as string[])].sort()).toEqual(['agent', 'connector']);
+    });
+
+    it('MERGE_SET: an agent claim older than the connector’s change drops out', () => {
+      const connector = makeClaim({
+        value: 'connector',
+        source: 'github',
+        ingested_at: '2026-06-20T00:00:00.000Z',
+        value_since: '2026-06-15T00:00:00.000Z',
+      });
+      const agent = makeClaim({ value: 'agent', source: 'agent:a1', ingested_at: agentAt });
+      expect(resolveClaims([connector, agent], 'MERGE_SET', 0.01, now)!.effective_value).toEqual([
+        'connector',
+      ]);
+    });
+  });
 });

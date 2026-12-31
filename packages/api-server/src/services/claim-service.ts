@@ -28,9 +28,10 @@ export function pickByStrategy(
   now: Date,
 ): { winner: PropertyClaim | null; effective: unknown } {
   if (allClaims.length === 0) return { winner: null, effective: null };
-  // A person's claim always wins over an agent's: the strategy picks among the
-  // candidates the shared rule leaves, as core-writer's resolveClaims does.
-  const claims = resolutionCandidates(allClaims);
+  // A person's claim beats an agent's, and an agent's edit stands until the connector's
+  // value changes: the strategy picks among the candidates the shared rule leaves, as
+  // core-writer's resolveClaims does.
+  const claims = resolutionCandidates(allClaims, strategy);
 
   if (strategy === 'MANUAL_OVERRIDE_FIRST') {
     // Human attestation wins: `verified:<user>` outranks `manual:<user>`.

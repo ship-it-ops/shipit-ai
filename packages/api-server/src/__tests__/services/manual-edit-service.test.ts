@@ -571,3 +571,49 @@ describe('pickByStrategy: an agent’s edit and connector data', () => {
     });
   }
 });
+
+describe('pickByStrategy: an agent’s edit under LATEST_TIMESTAMP and MERGE_SET', () => {
+  const now = new Date('2026-06-21T00:00:00Z');
+  const agentAt = '2026-06-10T00:00:00.000Z';
+  const agentClaim = () =>
+    claim({
+      value: 'agent',
+      source: 'agent:a1',
+      confidence: getSourceReliability('agent').reliability,
+      ingested_at: agentAt,
+    });
+
+  it('LATEST_TIMESTAMP: a connector value re-written after the edit but unchanged loses to the agent', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-01T00:00:00.000Z',
+    });
+    expect(pickByStrategy([connector, agentClaim()], 'LATEST_TIMESTAMP', now).effective).toBe(
+      'agent',
+    );
+  });
+
+  it('MERGE_SET: a current agent claim joins the connector values', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-01T00:00:00.000Z',
+    });
+    const res = pickByStrategy([connector, agentClaim()], 'MERGE_SET', now);
+    expect([...(res.effective as string[])].sort()).toEqual(['agent', 'connector']);
+  });
+
+  it('MERGE_SET: an agent claim older than the connector’s change drops out', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-15T00:00:00.000Z',
+    });
+    expect(pickByStrategy([connector, agentClaim()], 'MERGE_SET', now).effective).toEqual([
+      'connector',
+    ]);
+  });
+});
