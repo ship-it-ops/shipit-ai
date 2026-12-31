@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { sourceKey } from '@shipit-ai/shared';
 import type { PropertyClaim, ResolutionStrategy, ClaimResolutionResult } from '@shipit-ai/shared';
 import { resolveClaims } from './strategies.js';
 
@@ -16,7 +17,7 @@ const DEFAULT_RESOLVER_OPTIONS: ResolverOptions = {
 
 // Claims written by people (manual, verified) and agents are not connector data.
 function isPersonOrAgentClaim(claim: PropertyClaim): boolean {
-  const key = claim.source.split(':')[0];
+  const key = sourceKey(claim.source);
   return key === 'manual' || key === 'verified' || key === 'agent';
 }
 

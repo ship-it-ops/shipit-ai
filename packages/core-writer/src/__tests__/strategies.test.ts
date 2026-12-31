@@ -239,4 +239,54 @@ describe('resolveClaims', () => {
     const result = resolveClaims(claims, 'HIGHEST_CONFIDENCE');
     expect(result!.all_claims).toHaveLength(2);
   });
+
+  describe('an agent’s edit and connector data on the same property', () => {
+    const strategies = [
+      'LATEST_TIMESTAMP',
+      'HIGHEST_CONFIDENCE',
+      'MANUAL_OVERRIDE_FIRST',
+      'AUTHORITATIVE_ORDER',
+    ] as const;
+    const agentAt = '2026-06-10T00:00:00.000Z';
+    for (const strategy of strategies) {
+      it(`${strategy}: an agent’s edit wins over older connector data`, () => {
+        const connector = makeClaim({
+          value: 'connector',
+          source: 'github',
+          confidence: 0.95,
+          ingested_at: '2026-06-01T00:00:00.000Z',
+        });
+        const agent = makeClaim({
+          value: 'agent',
+          source: 'agent:a1',
+          confidence: 0.9,
+          ingested_at: agentAt,
+        });
+        expect(
+          resolveClaims([connector, agent], strategy, 0.01, new Date('2026-06-21T00:00:00Z'))!
+            .effective_value,
+        ).toBe('agent');
+      });
+
+      it(`${strategy}: newer connector data wins over an agent’s edit`, () => {
+        const connector = makeClaim({
+          value: 'connector',
+          source: 'github',
+          confidence: 0.85,
+          ingested_at: '2026-06-20T00:00:00.000Z',
+          value_since: '2026-06-15T00:00:00.000Z',
+        });
+        const agent = makeClaim({
+          value: 'agent',
+          source: 'agent:a1',
+          confidence: 0.9,
+          ingested_at: agentAt,
+        });
+        expect(
+          resolveClaims([connector, agent], strategy, 0.01, new Date('2026-06-21T00:00:00Z'))!
+            .effective_value,
+        ).toBe('connector');
+      });
+    }
+  });
 });

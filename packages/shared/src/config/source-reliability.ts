@@ -104,22 +104,47 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
 }
 
 /**
- * The claims a resolution strategy may pick from for one property. A person's claim
- * (`manual:` or `verified:`) always wins over an agent's, whatever the property's
- * strategy and however old the person's claim, so when one is present the property's
- * `agent:` claims are left out. Without a person's claim the list is returned as is, and
- * agent claims compete with connector claims under the strategy.
+ * The claims a resolution strategy may pick from for one property.
+ *
+ * - A person's claim (`manual:` or `verified:`) always wins over an agent's, whatever the
+ *   strategy and however old the person's claim: when one is present, the property's
+ *   `agent:` claims are left out.
+ * - Otherwise an agent's edit stands over connector data that has not changed since the
+ *   edit, and loses to connector data whose value changed after it. A connector claim
+ *   changed at `value_since` (when it started asserting its current value), or at
+ *   `ingested_at` when it has none; a re-write of the same value does not count as a
+ *   change. An agent claim is current when no connector claim changed after its
+ *   `ingested_at` (a change at the same instant is not later).
+ * - When at least one agent claim is current, only the current agent claims are
+ *   candidates; when none is, the agent claims are left out and the connector claims
+ *   compete under the strategy. Without any agent claim the list is returned as is.
  *
  * Shared by core-writer's `resolveClaims` and api-server's `pickByStrategy`, so the
  * writer and the read path always pick the same winner.
  */
 export function resolutionCandidates(claims: PropertyClaim[]): PropertyClaim[] {
-  const hasPersonClaim = claims.some((c) => {
+  let hasPersonClaim = false;
+  let latestConnectorChange: string | null = null;
+  const agentClaims: PropertyClaim[] = [];
+  for (const c of claims) {
     const key = sourceKey(c.source);
-    return key === 'manual' || key === 'verified';
-  });
-  if (!hasPersonClaim) return claims;
-  return claims.filter((c) => sourceKey(c.source) !== 'agent');
+    if (key === 'manual' || key === 'verified') {
+      hasPersonClaim = true;
+    } else if (key === 'agent') {
+      agentClaims.push(c);
+    } else {
+      const changedAt = c.value_since ?? c.ingested_at;
+      if (latestConnectorChange === null || changedAt > latestConnectorChange) {
+        latestConnectorChange = changedAt;
+      }
+    }
+  }
+  if (agentClaims.length === 0) return claims;
+  if (hasPersonClaim) return claims.filter((c) => sourceKey(c.source) !== 'agent');
+  const current = agentClaims.filter(
+    (c) => latestConnectorChange === null || latestConnectorChange <= c.ingested_at,
+  );
+  return current.length > 0 ? current : claims.filter((c) => sourceKey(c.source) !== 'agent');
 }
 
 /**

@@ -525,3 +525,49 @@ describe('pickByStrategy: a person’s claim and an agent’s claim', () => {
     expect(pickByStrategy([connector, agent], 'HIGHEST_CONFIDENCE', now).effective).toBe('agent');
   });
 });
+
+describe('pickByStrategy: an agent’s edit and connector data', () => {
+  const now = new Date('2026-06-21T00:00:00Z');
+  const agentAt = '2026-06-10T00:00:00.000Z';
+  const strategies = [
+    'LATEST_TIMESTAMP',
+    'HIGHEST_CONFIDENCE',
+    'MANUAL_OVERRIDE_FIRST',
+    'AUTHORITATIVE_ORDER',
+  ] as const;
+
+  for (const strategy of strategies) {
+    it(`${strategy}: an agent’s edit wins over older connector data`, () => {
+      const connector = claim({
+        value: 'connector',
+        source: 'github',
+        confidence: 0.95,
+        ingested_at: '2026-06-01T00:00:00.000Z',
+      });
+      const agent = claim({
+        value: 'agent',
+        source: 'agent:a1',
+        confidence: getSourceReliability('agent').reliability,
+        ingested_at: agentAt,
+      });
+      expect(pickByStrategy([connector, agent], strategy, now).effective).toBe('agent');
+    });
+
+    it(`${strategy}: newer connector data wins over an agent’s edit`, () => {
+      const connector = claim({
+        value: 'connector',
+        source: 'github',
+        confidence: 0.85,
+        ingested_at: '2026-06-20T00:00:00.000Z',
+        value_since: '2026-06-15T00:00:00.000Z',
+      });
+      const agent = claim({
+        value: 'agent',
+        source: 'agent:a1',
+        confidence: getSourceReliability('agent').reliability,
+        ingested_at: agentAt,
+      });
+      expect(pickByStrategy([connector, agent], strategy, now).effective).toBe('connector');
+    });
+  }
+});

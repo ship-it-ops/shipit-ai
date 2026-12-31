@@ -107,7 +107,71 @@ describe('resolutionCandidates (a person’s claim always wins over an agent’s
     expect(resolutionCandidates([verified, agent])).toEqual([verified]);
   });
 
-  it('keeps agent claims when no person has a claim on the property', () => {
-    expect(resolutionCandidates([github, agent])).toEqual([github, agent]);
+  it('keeps a current agent claim when no person has a claim on the property', () => {
+    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+  });
+});
+
+describe('resolutionCandidates (an agent’s edit stands until the connector’s value changes)', () => {
+  const agent = claim({ source: 'agent:a1', value: 'A', ingested_at: '2026-06-10T00:00:00.000Z' });
+
+  it('lets an agent’s edit stand over older connector data', () => {
+    const github = claim({ value: 'G', ingested_at: '2026-06-01T00:00:00.000Z', confidence: 0.95 });
+    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+  });
+
+  it('lets an agent’s edit stand over a connector value re-written after it but unchanged', () => {
+    const github = claim({
+      value: 'G',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-01T00:00:00.000Z',
+    });
+    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+  });
+
+  it('lets connector data that changed after an agent’s edit win', () => {
+    const github = claim({
+      value: 'G',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-15T00:00:00.000Z',
+    });
+    expect(resolutionCandidates([github, agent])).toEqual([github]);
+  });
+
+  it('counts a connector claim without value_since from when it was ingested', () => {
+    const later = claim({ value: 'G', ingested_at: '2026-06-11T00:00:00.000Z' });
+    expect(resolutionCandidates([later, agent])).toEqual([later]);
+    const equal = claim({ value: 'G', ingested_at: agent.ingested_at });
+    expect(resolutionCandidates([equal, agent])).toEqual([agent]);
+  });
+
+  it('sets aside only the agent claims older than the connector’s change', () => {
+    const older = claim({
+      source: 'agent:a2',
+      value: 'B',
+      ingested_at: '2026-06-05T00:00:00.000Z',
+    });
+    const github = claim({
+      value: 'G',
+      ingested_at: '2026-06-12T00:00:00.000Z',
+      value_since: '2026-06-07T00:00:00.000Z',
+    });
+    expect(resolutionCandidates([older, github, agent])).toEqual([agent]);
+  });
+
+  it('still lets a person’s claim win over an agent’s and a connector’s', () => {
+    const manual = claim({
+      source: 'manual:alice@x',
+      value: 'M',
+      ingested_at: '2026-01-01T00:00:00.000Z',
+    });
+    const github = claim({ value: 'G', ingested_at: '2026-07-01T00:00:00.000Z' });
+    expect(resolutionCandidates([agent, manual, github])).toEqual([manual, github]);
+  });
+
+  it('resolves as before when no agent claim exists', () => {
+    const github = claim({ value: 'G' });
+    const k8s = claim({ source: 'kubernetes', value: 'K' });
+    expect(resolutionCandidates([github, k8s])).toEqual([github, k8s]);
   });
 });
