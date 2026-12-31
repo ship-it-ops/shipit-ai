@@ -436,7 +436,8 @@ run, requires status `running`, and builds a principal
 Claims written by an agent principal use source `agent:<agentId>` instead of
 `manual:<actor>`. `agent` joins `SOURCE_PRIORITY_ORDER` directly after `manual` with its
 own reliability entry, so a person's manual or verified claim always wins over an agent's,
-and an agent's wins over connectors. The two services take the source prefix from the
+and an agent's wins over connector data that has not changed since the agent's edit and
+loses to connector data that changed after it. The two services take the source prefix from the
 principal's provider. The Claim Explorer labels the source as an agent.
 
 ### GitHub — service `github`
@@ -1065,8 +1066,9 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **The agent principal (D8).** `agent:<agentId>`, capabilities `graph:read` and
   `graph:write`; manual writes are limited to 20 a minute per agent.
 - **The agent claim source (D9).** `agent:<agentId>`, reliability 0.9, ranked right after
-  `manual`. It always loses to `verified` and `manual` (R12) and beats connectors under
-  manual-override-first and authoritative-order resolution.
+  `manual`. It always loses to `verified` and `manual` (R12). It stands over connector data
+  that has not changed since the agent's edit and yields to connector data that changed
+  after it (owner decisions of 2026-12-30).
 - **An agent edits only its own (D10).** It reverts its own claims and removes only the
   relations it added.
 - **Audit (D11).** An agent's edit event has the agent as actor and the run's id.
@@ -1085,8 +1087,8 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
   call in that step runs. Once every approval in the step is decided, approved calls run
   and denied or expired ones return their error, in call order. The pseudocode above ran
   allowed calls first.
-- **Removing an agent's claim (R9).** A person cannot remove an agent's claim in 3a, only
-  outrank it with a manual claim. The Claim Explorer offers no revert on an agent's claim.
+- **Removing an agent's claim (R9).** In 3a a person could only outrank an agent's claim
+  with a manual claim. Admins can now remove it (owner decisions of 2026-12-30).
 - **Agent claims and review (R10).** They are stored at the agent source's reliability
   (0.9) and take no part in the verification review queue, either as the override checked
   or as a contradicting claim.
@@ -1156,3 +1158,12 @@ Choices made in this document that the owner has not explicitly seen:
   `integration-tests-sharing-a-db-must-run-serially.md` — constraints applied above.
 - `ClaudePlans/01-auth-and-authorization.md`, `02-audit-and-observability.md` — the RBAC
   and telemetry work this design deliberately does not absorb.
+- **Owner decisions of 2026-12-30.** An agent's claim stands over connector data that has not
+  changed since the agent's edit and is set aside once a connector's value changed after it.
+  A connector's claim records `value_since`, when that source started asserting its current
+  value; core-writer's merge sets it and keeps it while the value is unchanged, and a claim
+  without it counts from `ingested_at`. Under every strategy but MERGE_SET only the current
+  agent claims are candidates; under MERGE_SET a current agent claim joins the union with the
+  connector claims. A person's claim still beats an agent's. An admin can remove an agent's
+  claim (`DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>`, in the Claim
+  Explorer as **Remove**), and every `manual_revert` audit event records `removed_source`.
