@@ -12,6 +12,7 @@ import claimsRoutes, {
   editorOf,
   manualWriteRateMax,
 } from '../../routes/claims.js';
+import { ManualEditNotFoundError } from '../../services/manual-edit-service.js';
 
 function principal(over: Partial<AuthPrincipal>): AuthPrincipal {
   return {
@@ -169,5 +170,75 @@ describe('routes with an agent principal', () => {
     });
     expect(seen.actor).toBe('alice@example.com');
     expect(seen.ownedBy).toBeUndefined();
+  });
+
+  describe('removing an agent’s claim', () => {
+    const AGENT_ID = '3f2b8c1e-5a4d-4e6f-9a1b-2c3d4e5f6a7b';
+    const ADMIN = principal({ role: 'admin', email: 'admin@example.com' });
+    const url = (qs: string) => `/api/claims/repo%3A1/team/manual?${qs}`;
+
+    function removalService(seen: unknown[], throwNone = false) {
+      return {
+        manualEditService: {
+          revertManualClaim: async (input: unknown) => {
+            seen.push(input);
+            if (throwNone) throw new ManualEditNotFoundError('none', 'NO_MANUAL_CLAIM');
+            return { property: {}, claimsRev: 2 };
+          },
+        },
+      };
+    }
+
+    it('lets an admin remove an agent’s claim', async () => {
+      const seen: unknown[] = [];
+      await build(ADMIN, removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url(`agent=${AGENT_ID}`) });
+      expect(res.statusCode).toBe(200);
+      expect(seen[0]).toMatchObject({ actor: 'admin@example.com', targetAgentId: AGENT_ID });
+    });
+
+    it('refuses a non-admin who asks to remove an agent’s claim', async () => {
+      const seen: unknown[] = [];
+      await build(principal({}), removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url(`agent=${AGENT_ID}`) });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('refuses an agent principal that asks to remove an agent’s claim', async () => {
+      const seen: unknown[] = [];
+      await build({ ...AGENT, role: 'admin' }, removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url(`agent=${AGENT_ID}`) });
+      expect(res.statusCode).toBe(403);
+      expect(seen).toHaveLength(0);
+    });
+
+    it('refuses an agent id that is not a UUID', async () => {
+      const seen: unknown[] = [];
+      await build(ADMIN, removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url('agent=not-a-uuid') });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('refuses actor and agent together', async () => {
+      const seen: unknown[] = [];
+      await build(ADMIN, removalService(seen));
+      const res = await server.inject({
+        method: 'DELETE',
+        url: url(`agent=${AGENT_ID}&actor=bob%40example.com`),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('answers 204 when the agent has no claim there', async () => {
+      await build(ADMIN, removalService([], true));
+      const res = await server.inject({ method: 'DELETE', url: url(`agent=${AGENT_ID}`) });
+      expect(res.statusCode).toBe(204);
+    });
   });
 });

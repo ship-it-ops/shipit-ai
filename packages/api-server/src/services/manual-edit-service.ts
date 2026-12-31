@@ -88,6 +88,8 @@ export interface RevertManualClaimInput {
   runId?: string | null;
   /** Admin use: revert this actor's manual claim instead of the caller's own. */
   targetActor?: string;
+  /** Admin use: remove this agent's claim (`agent:<targetAgentId>`) instead. */
+  targetAgentId?: string;
 }
 
 /** What both write methods return so a route can echo the new state to the client. */
@@ -177,8 +179,13 @@ export class ManualEditService {
    */
   async revertManualClaim(input: RevertManualClaimInput): Promise<ManualEditResult> {
     const { entityId, propertyKey, actor } = input;
-    // An admin's targetActor names a person; otherwise the caller's own source.
-    const removedSource = input.targetActor ? `manual:${input.targetActor}` : input.source;
+    // An admin's targetActor names a person and targetAgentId an agent;
+    // otherwise the caller's own source.
+    const removedSource = input.targetAgentId
+      ? `agent:${input.targetAgentId}`
+      : input.targetActor
+        ? `manual:${input.targetActor}`
+        : input.source;
 
     return this.neo4j.runInWriteTransaction(async (tx) => {
       const loaded = await loadClaimsLocked(tx, entityId);
@@ -211,6 +218,7 @@ export class ManualEditService {
         priorValue,
         newValue,
         runId: input.runId ?? null,
+        removedSource,
       });
 
       return this.buildResult(tx, entityId, next, loaded.label, propertyKey);
@@ -254,6 +262,8 @@ export class ManualEditService {
       priorValue: unknown;
       newValue: unknown;
       runId: string | null;
+      /** The source of the claim a revert removed; null for other kinds. */
+      removedSource?: string | null;
     },
   ): Promise<void> {
     // Same tx as the claim write → atomic. Mirrors VerificationEvent's
@@ -263,7 +273,7 @@ export class ManualEditService {
        CREATE (e:GraphEditEvent {
          id: $id, kind: $kind, actor: $actor, entity_id: $entityId,
          property_key: $propertyKey, prior_value: $priorValue, new_value: $newValue,
-         run_id: $runId, ts: datetime()
+         run_id: $runId, removed_source: $removedSource, ts: datetime()
        })
        CREATE (e)-[:EDITS]->(n)`,
       {
@@ -275,6 +285,7 @@ export class ManualEditService {
         priorValue: e.priorValue === undefined ? null : JSON.stringify(e.priorValue),
         newValue: e.newValue === undefined ? null : JSON.stringify(e.newValue),
         runId: e.runId,
+        removedSource: e.removedSource ?? null,
       },
     );
   }

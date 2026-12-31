@@ -17,6 +17,7 @@ import { IconGlyph } from '@ship-it-ui/icons';
 import {
   ManualClaimError,
   revertManualClaim,
+  removeAgentClaim,
   setManualClaim,
   verifyClaim,
   type ConfidenceBreakdown,
@@ -281,12 +282,16 @@ function ClaimRow({
   isWinner,
   strategy,
   agentName,
+  onRemove,
 }: {
   claim: PropertyClaim;
   isWinner: boolean;
   strategy: ResolutionStrategy;
   agentName: (id: string) => string;
+  /** Set for an admin; shows Remove on an agent's claim. */
+  onRemove?: (agentId: string, name: string) => void;
 }) {
+  const claimAgentId = agentId(claim.source);
   return (
     <li
       className={
@@ -306,6 +311,16 @@ function ClaimRow({
         <span className="text-text-muted ml-auto text-[11px]">
           confidence {claim.confidence.toFixed(2)} · {formatRelative(claim.ingested_at)}
         </span>
+        {onRemove && claimAgentId !== null && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`Remove agent · ${agentName(claimAgentId)}’s claim`}
+            onClick={() => onRemove(claimAgentId, agentName(claimAgentId))}
+          >
+            Remove
+          </Button>
+        )}
       </div>
       <div className="text-text font-mono text-[12px]">{fmt(claim.value)}</div>
       <div className="text-text-dim font-mono text-[10px]">{claim.source_id}</div>
@@ -352,6 +367,25 @@ function PropertyBlock({
     onError: (err) => toast({ variant: 'err', ...manualErrorToast(err) }),
   });
 
+  const removeAgent = useMutation({
+    mutationFn: (id: string) => removeAgentClaim(entityId, prop.property_key, id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['claims', entityId] });
+      toast({ variant: 'ok', title: 'Agent claim removed' });
+    },
+    onError: (err) => toast({ variant: 'err', ...manualErrorToast(err) }),
+  });
+
+  const confirmRemoveAgent = (id: string, name: string) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Remove agent · ${name}’s claim on "${prop.property_key}"?`)
+    ) {
+      return;
+    }
+    removeAgent.mutate(id);
+  };
+
   const confirmRevert = (targetActor?: string) => {
     const who = targetActor ? `${targetActor}'s` : 'your';
     if (
@@ -379,7 +413,7 @@ function PropertyBlock({
       manual · {overrideActor}
     </Badge>
   ) : winningAgentId !== null ? (
-    // An agent's claim has no revert: a person outranks it with their own manual claim.
+    // An agent's claim is removed from its row (admins only), not reverted here.
     <Badge size="sm" variant="purple" icon={<IconGlyph name="bolt" size={10} />}>
       agent · {agentName(winningAgentId)}
     </Badge>
@@ -506,6 +540,7 @@ function PropertyBlock({
             }
             strategy={prop.strategy}
             agentName={agentName}
+            onRemove={isAdmin ? confirmRemoveAgent : undefined}
           />
         ))}
       </ul>

@@ -330,6 +330,40 @@ describe.skipIf(!URI)('manual-edit write path — Neo4j integration (T5a)', () =
     expect(await effectiveTier(idFor('s2h'))).toBe('1');
   });
 
+  it("an admin removes an agent's claim and the event records what it removed", async () => {
+    const AGENT_ID = '3f2b8c1e-5a4d-4e6f-9a1b-2c3d4e5f6a7b';
+    await seed('s2i', [connectorClaim('3')]);
+    await manual.setManualClaim({
+      entityId: idFor('s2i'),
+      propertyKey: PROP,
+      value: '1',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await manual.setManualClaim({
+      entityId: idFor('s2i'),
+      propertyKey: PROP,
+      value: '2',
+      actor: `agent:${AGENT_ID}`,
+      source: `agent:${AGENT_ID}`,
+    });
+
+    await manual.revertManualClaim({
+      entityId: idFor('s2i'),
+      propertyKey: PROP,
+      actor: 'admin@x',
+      source: 'manual:admin@x',
+      targetAgentId: AGENT_ID,
+    });
+
+    const { claims } = await readClaims(idFor('s2i'));
+    expect(claims.map((c) => c.source).sort()).toEqual(['github', 'manual:alice@x']);
+    expect(await effectiveTier(idFor('s2i'))).toBe('1');
+    const [event] = await graphEditEvents(idFor('s2i'), 'manual_revert');
+    expect(event.actor).toBe('admin@x');
+    expect(event.removed_source).toBe(`agent:${AGENT_ID}`);
+  });
+
   // --- 3. THE BLOCKER: _claims_rev CAS interleave through the api-server path -
   it('3. a manual claim survives a connector resync that read a stale _claims snapshot', async () => {
     // Seed at rev 1 (one connector claim).

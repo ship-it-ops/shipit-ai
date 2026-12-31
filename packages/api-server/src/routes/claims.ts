@@ -70,6 +70,7 @@ export function editorOf(request: FastifyRequest): {
 // js/missing-rate-limiting heuristic flags authorization handlers that lack a
 // route-local limiter; these also write/read the graph and shouldn't be
 // hammerable. Mutating routes get a tighter bound than reads.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WRITE_RATE_LIMIT = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 const READ_RATE_LIMIT = { rateLimit: { max: 120, timeWindow: '1 minute' } };
 
@@ -293,11 +294,11 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
   );
 
   // Remove the caller's own `manual:<actor>` claim (admins may target another
-  // actor via ?actor=). Falls back to the next-ranked claim. Idempotent:
-  // nothing to remove → 204.
+  // actor via ?actor=, or an agent's claim via ?agent=). Falls back to the
+  // next-ranked claim. Idempotent: nothing to remove → 204.
   server.delete<{
     Params: { entityId: string; propertyKey: string };
-    Querystring: { actor?: string };
+    Querystring: { actor?: string; agent?: string };
   }>(
     '/:entityId/:propertyKey/manual',
     { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
@@ -311,8 +312,33 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
       // non-admin supplying it is an authorization escalation attempt → 403,
       // never silently honored. Absent/empty param = revert the caller's own.
       const requestedActor = request.query.actor?.trim();
+      const requestedAgent = request.query.agent?.trim();
       let targetActor: string | undefined;
+      let targetAgentId: string | undefined;
       const editor = editorOf(request);
+      // `?agent=` lets an admin remove an agent's claim. Same rule as `?actor=`:
+      // only a person with the admin role, never an agent principal.
+      if (requestedAgent) {
+        if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
+          return reply.status(403).send({
+            error: { code: 'FORBIDDEN', message: 'Only admins may remove an agent’s claim.' },
+          });
+        }
+        if (!UUID.test(requestedAgent)) {
+          return reply.status(400).send({
+            error: { code: 'VALIDATION_ERROR', message: 'agent must be an agent id (a UUID).' },
+          });
+        }
+        if (requestedActor) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Give either actor or agent, not both.',
+            },
+          });
+        }
+        targetAgentId = requestedAgent;
+      }
       if (requestedActor) {
         if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
           return reply.status(403).send({
@@ -333,6 +359,7 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
           source: editor.source,
           runId: editor.runId,
           targetActor,
+          targetAgentId,
         });
       } catch (e) {
         if (e instanceof ManualEditNotFoundError && e.code === 'NO_MANUAL_CLAIM') {

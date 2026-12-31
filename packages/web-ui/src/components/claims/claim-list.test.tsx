@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from '@ship-it-ui/ui';
+import { axe } from 'vitest-axe';
 import { ClaimList } from './claim-list';
 import type { EntityClaims, PropertyClaim, ResolvedProperty } from '@/lib/api';
 import { ManualClaimError } from '@/lib/api';
@@ -13,10 +14,11 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     setManualClaim: vi.fn(),
     revertManualClaim: vi.fn(),
+    removeAgentClaim: vi.fn(),
     verifyClaim: vi.fn(),
   };
 });
-import { setManualClaim, revertManualClaim } from '@/lib/api';
+import { setManualClaim, revertManualClaim, removeAgentClaim } from '@/lib/api';
 
 // Controllable current-user so we can flip capabilities/role/email per test.
 const { mockUser } = vi.hoisted(() => ({
@@ -126,13 +128,44 @@ describe('ClaimList agent claims', () => {
     expect(useAgentsMock).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
   });
 
-  it('offers no revert on an agent’s claim', () => {
+  it('lets an admin remove an agent’s claim', async () => {
     mockUser.role = 'admin';
     mockUser.capabilities = ['*'];
-    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })));
+    vi.mocked(removeAgentClaim).mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { container } = renderList(
+      entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })),
+    );
     // header badge + the claim row's source badge
     expect(screen.getAllByText('agent · Catalog Curator')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /revert/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove agent · Catalog Curator’s claim' }));
+
+    expect(confirm).toHaveBeenCalledWith('Remove agent · Catalog Curator’s claim on "tier"?');
+    await waitFor(() =>
+      expect(removeAgentClaim).toHaveBeenCalledWith('svc://demo', 'tier', 'ag-1'),
+    );
+    expect(await axe(container)).toHaveNoViolations();
+    confirm.mockRestore();
+  });
+
+  it('offers no removal of an agent’s claim to a non-admin', () => {
+    mockUser.role = 'member';
+    mockUser.capabilities = ['graph:write', 'agents:read'];
+    renderList(entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })));
+    expect(screen.getAllByText('agent · Catalog Curator')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /revert/i })).not.toBeInTheDocument();
+  });
+
+  it('has no accessibility violations', async () => {
+    mockUser.role = 'admin';
+    mockUser.capabilities = ['*'];
+    const { container } = renderList(
+      entityClaims(prop({ winning_claim: claim({ source: 'agent:ag-1' }) })),
+    );
+    expect(await axe(container)).toHaveNoViolations();
   });
 });
 

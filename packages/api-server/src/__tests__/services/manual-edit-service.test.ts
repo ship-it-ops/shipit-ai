@@ -401,6 +401,58 @@ describe('ManualEditService', () => {
     expect(storedClaims().some((c) => c.source === 'manual:bob@x')).toBe(false);
   });
 
+  it('removes an agent’s claim for an admin and records what it removed', async () => {
+    const AGENT_ID = '3f2b8c1e-5a4d-4e6f-9a1b-2c3d4e5f6a7b';
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: `agent:${AGENT_ID}`,
+      source: `agent:${AGENT_ID}`,
+    });
+    const res = await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'admin@x',
+      source: 'manual:admin@x',
+      targetAgentId: AGENT_ID,
+    });
+    expect(storedClaims().some((c) => c.source === `agent:${AGENT_ID}`)).toBe(false);
+    // The person's claim stays and still wins.
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+    expect(res.property.effective_value).toBe('person');
+    const ev = fake.events.find((e) => e.kind === 'manual_revert')!;
+    expect(ev.actor).toBe('admin@x');
+    expect(ev.removedSource).toBe(`agent:${AGENT_ID}`);
+  });
+
+  it('records the removed source on every revert', async () => {
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'mine',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    const ev = fake.events.find((e) => e.kind === 'manual_revert')!;
+    expect(ev.removedSource).toBe('manual:alice@x');
+  });
+
   it('revert with no matching manual claim throws ManualEditNotFoundError (idempotent 204)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
     await expect(
