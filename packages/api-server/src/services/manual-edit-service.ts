@@ -172,10 +172,13 @@ export class ManualEditService {
   }
 
   /**
-   * Remove a manual claim and fall back to the next-ranked claim. By default
-   * removes the caller's own `manual:<actor>`; `targetActor` (admin) removes that
-   * actor's instead. No matching manual claim → ManualEditNotFoundError(NO_MANUAL_CLAIM)
-   * so the route can answer idempotent 204.
+   * Remove a manual or agent claim and fall back to the next-ranked claim. By
+   * default removes the caller's own claim (`input.source`); `targetActor` (admin)
+   * removes that actor's `manual:<targetActor>` instead, and `targetAgentId`
+   * (admin) removes that agent's `agent:<targetAgentId>`, taking precedence over
+   * `targetActor`. The `manual_revert` event records the caller as actor and the
+   * removed claim's source as `removed_source`. No matching claim →
+   * ManualEditNotFoundError(NO_MANUAL_CLAIM) so the route can answer idempotent 204.
    */
   async revertManualClaim(input: RevertManualClaimInput): Promise<ManualEditResult> {
     const { entityId, propertyKey, actor } = input;
