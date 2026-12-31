@@ -106,3 +106,71 @@ describe('ClaimResolver', () => {
     expect(result!.effective_value).toBe('b');
   });
 });
+
+describe('ClaimResolver value_since', () => {
+  const T0 = '2026-01-01T00:00:00.000Z';
+  const T1 = '2026-02-01T00:00:00.000Z';
+  const T2 = '2026-03-01T00:00:00.000Z';
+  const resolver = new ClaimResolver();
+
+  it('gives a new connector claim the time it was ingested as value_since', () => {
+    const { mergedClaims } = resolver.resolve([], [makeClaim({ value: 'a', ingested_at: T2 })]);
+    expect(mergedClaims[0].value_since).toBe(T2);
+  });
+
+  it('keeps when a value was first seen while a re-sync repeats it', () => {
+    const existing = [makeClaim({ value: 'a', ingested_at: T1, value_since: T0 })];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({ value: 'a', ingested_at: T2 }),
+    ]);
+    expect(mergedClaims).toHaveLength(1);
+    expect(mergedClaims[0].value_since).toBe(T0);
+    expect(mergedClaims[0].ingested_at).toBe(T2);
+  });
+
+  it('starts value_since again when the value changes', () => {
+    const existing = [makeClaim({ value: 'a', ingested_at: T1, value_since: T0 })];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({ value: 'b', ingested_at: T2 }),
+    ]);
+    expect(mergedClaims[0].value_since).toBe(T2);
+  });
+
+  it('seeds value_since from a stored claim that has none', () => {
+    const existing = [makeClaim({ value: 'a', ingested_at: T1 })];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({ value: 'a', ingested_at: T2 }),
+    ]);
+    expect(mergedClaims[0].value_since).toBe(T1);
+  });
+
+  it('keeps value_since of an unchanged property when another property changes', () => {
+    const existing = [
+      makeClaim({ property_key: 'name', value: 'a', ingested_at: T1, value_since: T0 }),
+      makeClaim({ property_key: 'tier', value: 1, ingested_at: T1, value_since: T0 }),
+    ];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({ property_key: 'name', value: 'a', ingested_at: T2 }),
+      makeClaim({ property_key: 'tier', value: 2, ingested_at: T2 }),
+    ]);
+    const byKey = new Map(mergedClaims.map((c) => [c.property_key, c]));
+    expect(byKey.get('name')?.value_since).toBe(T0);
+    expect(byKey.get('tier')?.value_since).toBe(T2);
+  });
+
+  it('compares structured values by content', () => {
+    const existing = [makeClaim({ value: { x: 1, y: [2] }, ingested_at: T1, value_since: T0 })];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({ value: { x: 1, y: [2] }, ingested_at: T2 }),
+    ]);
+    expect(mergedClaims[0].value_since).toBe(T0);
+  });
+
+  it('leaves people’s and agents’ claims as they are', () => {
+    const manual = makeClaim({ source: 'manual:u1', source_id: 'u1', value: 'm' });
+    const agent = makeClaim({ source: 'agent:a1', source_id: 'a1', value: 'g' });
+    const { mergedClaims } = resolver.resolve([manual, agent], []);
+    expect(mergedClaims).toEqual([manual, agent]);
+    expect(mergedClaims.every((c) => !('value_since' in c))).toBe(true);
+  });
+});

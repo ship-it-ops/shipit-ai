@@ -6,6 +6,8 @@ export interface PropertyClaim {
   ingested_at: string; // ISO 8601
   confidence: number; // 0.0-1.0
   evidence: string | null;
+  /** When this source started asserting this value (ISO 8601); set by core-writer's merge. */
+  value_since?: string;
   // Verification metadata (present only on `verified:<user>` claims). All optional
   // so existing stored `_claims` JSON deserializes unchanged.
   verified_by?: string | null;
