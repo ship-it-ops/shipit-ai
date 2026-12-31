@@ -233,6 +233,29 @@ describe('ClaimResolver value_since', () => {
     expect(added?.value_since).toBe(T2);
   });
 
+  it('keeps an agent’s edit through a re-sync that repeats the connector’s value, and yields once the value changes', () => {
+    const T3 = '2026-04-01T00:00:00.000Z';
+    const connector = (value: string, ingested_at: string) =>
+      makeClaim({ property_key: 'type', value, ingested_at, confidence: 0.95 });
+    const agent = makeClaim({
+      property_key: 'type',
+      value: 'B',
+      source: 'agent:a1',
+      source_id: 'a1',
+      ingested_at: T1,
+      confidence: 0.5,
+    });
+
+    const resync = resolver.resolve(
+      [{ ...connector('A', T0), value_since: T0 }, agent],
+      [connector('A', T2)],
+    );
+    expect(resync.effectiveProperties['type']).toBe('B');
+
+    const changed = resolver.resolve(resync.mergedClaims, [connector('C', T3)]);
+    expect(changed.effectiveProperties['type']).toBe('C');
+  });
+
   it('leaves people’s and agents’ claims as they are', () => {
     const manual = makeClaim({ source: 'manual:u1', source_id: 'u1', value: 'm' });
     const agent = makeClaim({ source: 'agent:a1', source_id: 'a1', value: 'g' });
