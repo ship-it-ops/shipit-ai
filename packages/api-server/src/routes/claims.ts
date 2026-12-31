@@ -66,6 +66,12 @@ export function editorOf(request: FastifyRequest): {
   };
 }
 
+/** A query parameter's value, trimmed; null when the parameter was given more than once. */
+function singleQueryValue(value: string | string[] | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' ? value.trim() : null;
+}
+
 // Per-route rate limits on top of the global limiter (server.ts). CodeQL's
 // js/missing-rate-limiting heuristic flags authorization handlers that lack a
 // route-local limiter; these also write/read the graph and shouldn't be
@@ -298,7 +304,8 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
   // next-ranked claim. Idempotent: nothing to remove → 204.
   server.delete<{
     Params: { entityId: string; propertyKey: string };
-    Querystring: { actor?: string; agent?: string };
+    // A parameter given more than once arrives as an array.
+    Querystring: { actor?: string | string[]; agent?: string | string[] };
   }>(
     '/:entityId/:propertyKey/manual',
     { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
@@ -311,25 +318,29 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
       // `?actor=` lets an admin revert another user's manual claim. A
       // non-admin supplying it is an authorization escalation attempt → 403,
       // never silently honored. Absent/empty param = revert the caller's own.
-      const requestedActor = request.query.actor?.trim();
-      const requestedAgent = request.query.agent?.trim();
+      const requestedActor = singleQueryValue(request.query.actor);
+      const actorNamed = requestedActor !== undefined && requestedActor !== '';
+      const requestedAgent = singleQueryValue(request.query.agent);
       let targetActor: string | undefined;
       let targetAgentId: string | undefined;
       const editor = editorOf(request);
+      const isAdminPerson = !editor.ownEdgesOnly && request.ctx.user.role === 'admin';
       // `?agent=` lets an admin remove an agent's claim. Same rule as `?actor=`:
-      // only a person with the admin role, never an agent principal.
-      if (requestedAgent) {
-        if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
+      // only a person with the admin role, never an agent principal. A request
+      // that names `agent` removes that agent's claim or is refused; even when
+      // empty, it never falls back to the caller's own claim.
+      if (requestedAgent !== undefined) {
+        if (!isAdminPerson) {
           return reply.status(403).send({
             error: { code: 'FORBIDDEN', message: 'Only admins may remove an agent’s claim.' },
           });
         }
-        if (!UUID.test(requestedAgent)) {
+        if (requestedAgent === null || !UUID.test(requestedAgent)) {
           return reply.status(400).send({
-            error: { code: 'VALIDATION_ERROR', message: 'agent must be an agent id (a UUID).' },
+            error: { code: 'VALIDATION_ERROR', message: 'agent must be one agent id (a UUID).' },
           });
         }
-        if (requestedActor) {
+        if (actorNamed) {
           return reply.status(400).send({
             error: {
               code: 'VALIDATION_ERROR',
@@ -339,13 +350,18 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
         }
         targetAgentId = requestedAgent;
       }
-      if (requestedActor) {
-        if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
+      if (actorNamed) {
+        if (!isAdminPerson) {
           return reply.status(403).send({
             error: {
               code: 'FORBIDDEN',
               message: 'Only admins may revert another user’s manual claim.',
             },
+          });
+        }
+        if (requestedActor === null) {
+          return reply.status(400).send({
+            error: { code: 'VALIDATION_ERROR', message: 'Give actor once.' },
           });
         }
         targetActor = requestedActor;

@@ -223,6 +223,36 @@ describe('routes with an agent principal', () => {
       expect(seen).toHaveLength(0);
     });
 
+    it('refuses a non-admin who sends an agent id that is not a UUID', async () => {
+      const seen: unknown[] = [];
+      await build(principal({}), removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url('agent=not-a-uuid') });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('FORBIDDEN');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('refuses an empty agent id rather than reverting the admin’s own claim', async () => {
+      const seen: unknown[] = [];
+      await build(ADMIN, removalService(seen));
+      const res = await server.inject({ method: 'DELETE', url: url('agent=') });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('refuses an agent id given more than once', async () => {
+      const seen: unknown[] = [];
+      await build(ADMIN, removalService(seen));
+      const res = await server.inject({
+        method: 'DELETE',
+        url: url(`agent=${AGENT_ID}&agent=${AGENT_ID}`),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      expect(seen).toHaveLength(0);
+    });
+
     it('refuses actor and agent together', async () => {
       const seen: unknown[] = [];
       await build(ADMIN, removalService(seen));

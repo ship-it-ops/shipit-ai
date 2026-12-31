@@ -193,6 +193,21 @@ describe('manual claims routes — service contract (auth disabled, admin princi
     expect(received).toMatchObject({ targetActor: 'other@example.com', actor: 'dev@shipit.local' });
   });
 
+  it('DELETE .../manual with actor given more than once → 400 VALIDATION_ERROR', async () => {
+    let called = false;
+    fake.revertManualClaim = async () => {
+      called = true;
+      return { property: resolvedProperty('fallback'), claimsRev: 3 };
+    };
+    const res = await server.inject({
+      method: 'DELETE',
+      url: '/api/claims/repo%3A1/team/manual?actor=a%40example.com&actor=b%40example.com',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    expect(called).toBe(false);
+  });
+
   it('503 MANUAL_EDIT_DISABLED when the service is not wired', async () => {
     // The routes are registered (neo4jService present) but the service
     // decoration is cleared — the defensive 503 guard fires.
