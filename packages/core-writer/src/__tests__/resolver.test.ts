@@ -166,6 +166,73 @@ describe('ClaimResolver value_since', () => {
     expect(mergedClaims[0].value_since).toBe(T0);
   });
 
+  it('gives a new source_id reporting a known value the time that value was first seen', () => {
+    const existing = [
+      makeClaim({
+        source: 'kubernetes',
+        source_id: 'k8s://cluster-a/environment/prod',
+        value: 'other',
+        ingested_at: T2,
+        value_since: T1,
+      }),
+      makeClaim({
+        source: 'backstage',
+        source_id: 'backstage://component/prod',
+        value: 'other',
+        ingested_at: T0,
+      }),
+    ];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({
+        source: 'kubernetes',
+        source_id: 'k8s://cluster-b/environment/prod',
+        value: 'other',
+        ingested_at: '2026-04-01T00:00:00.000Z',
+      }),
+    ]);
+    const added = mergedClaims.find((c) => c.source_id === 'k8s://cluster-b/environment/prod');
+    expect(added?.value_since).toBe(T0);
+  });
+
+  it('starts value_since fresh when a new source_id reports a new value', () => {
+    const existing = [
+      makeClaim({
+        source: 'kubernetes',
+        source_id: 'k8s://cluster-a/environment/prod',
+        value: 'other',
+        ingested_at: T1,
+        value_since: T0,
+      }),
+    ];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({
+        source: 'kubernetes',
+        source_id: 'k8s://cluster-b/environment/prod',
+        value: 'staging',
+        ingested_at: T2,
+      }),
+    ]);
+    const added = mergedClaims.find((c) => c.source_id === 'k8s://cluster-b/environment/prod');
+    expect(added?.value_since).toBe(T2);
+  });
+
+  it('ignores people’s and agents’ claims when looking for a known value', () => {
+    const existing = [
+      makeClaim({ source: 'manual:u1', source_id: 'u1', value: 'staging', ingested_at: T0 }),
+      makeClaim({ source: 'agent:a1', source_id: 'a1', value: 'staging', ingested_at: T1 }),
+    ];
+    const { mergedClaims } = resolver.resolve(existing, [
+      makeClaim({
+        source: 'kubernetes',
+        source_id: 'k8s://cluster-b/environment/prod',
+        value: 'staging',
+        ingested_at: T2,
+      }),
+    ]);
+    const added = mergedClaims.find((c) => c.source === 'kubernetes');
+    expect(added?.value_since).toBe(T2);
+  });
+
   it('leaves people’s and agents’ claims as they are', () => {
     const manual = makeClaim({ source: 'manual:u1', source_id: 'u1', value: 'm' });
     const agent = makeClaim({ source: 'agent:a1', source_id: 'a1', value: 'g' });

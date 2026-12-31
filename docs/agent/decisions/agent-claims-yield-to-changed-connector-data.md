@@ -28,7 +28,7 @@ The owner, 2026-12-30:
 
 Asked what "newer" should mean, since connectors re-stamp claims, the owner chose "The source's value changed": an agent's edit stands until the connector reports a value different from what it had before the edit.
 
-So core-writer keeps `value_since` on each connector claim (when its value last changed, kept across re-writes of an unchanged value), and the shared `resolutionCandidates` rule, used by both resolvers, sets an agent claim aside once a connector's value changed after it, and otherwise lets it stand over older connector data under every strategy. Admins remove an agent's claim with `DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>` or from the Claim Explorer. Plan: `docs/superpowers/plans/2026-12-31-agent-claims-owner-decisions.md`.
+So core-writer keeps `value_since` on each connector claim (when its value last changed, kept across re-writes of an unchanged value; a claim new to the node, such as one from another cluster or org, takes the time its value was first seen in the property's other connector claims, so a new reporter of a known value is not a change), and the shared `resolutionCandidates` rule, used by both resolvers, sets an agent claim aside once a connector's value changed after it, and otherwise lets it stand over older connector data under every strategy. Admins remove an agent's claim with `DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>` or from the Claim Explorer. Plan: `docs/superpowers/plans/2026-12-31-agent-claims-owner-decisions.md`.
 
 ## Alternatives considered
 

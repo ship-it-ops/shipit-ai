@@ -6,7 +6,11 @@ export interface PropertyClaim {
   ingested_at: string; // ISO 8601
   confidence: number; // 0.0-1.0
   evidence: string | null;
-  /** When this source started asserting this value (ISO 8601); set by core-writer's merge. */
+  /**
+   * When this value was first seen from connector data (ISO 8601): kept while the source
+   * repeats the value, and taken from the property's other connector claims that already
+   * held it when this claim is new. Set by core-writer's merge.
+   */
   value_since?: string;
   // Verification metadata (present only on `verified:<user>` claims). All optional
   // so existing stored `_claims` JSON deserializes unchanged.
