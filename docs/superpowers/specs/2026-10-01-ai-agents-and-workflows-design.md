@@ -1095,11 +1095,23 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **A person's claim over an agent's (R12).** When a property has a person's claim
   (`manual:` or `verified:`), its agent claims are left out before the resolution strategy
   runs, so the person's value wins under every strategy, however old their claim. Without
-  a person's claim, agent claims compete with connector claims under the property's
-  strategy: under latest-timestamp or highest-confidence a fresher or stronger connector
-  claim can win. People against connectors is unchanged.
+  a person's claim, an agent's claim stands over connector data that has not changed since
+  the agent's edit, and yields once a connector's value changed after it: under every
+  strategy but MERGE_SET the current agent claims are the only candidates, under MERGE_SET
+  they join the union with the connector claims, and an agent claim older than a
+  connector's change drops out. People against connectors is unchanged.
   The rule lives in `@shipit-ai/shared` (`resolutionCandidates`), used by both the writer
   and the API's read path.
+- **Owner decisions of 2026-12-30.** An agent's claim yields to connector data whose value
+  changed after the agent's edit, as R12 above states. A connector's claim records
+  `value_since`, when its current value was first seen. core-writer's merge sets it and
+  keeps it while the value is unchanged; a claim new to the node takes the time its value
+  was first seen in the property's other connector claims, so a value already known from
+  another connector claim of the property (another cluster or org, say) does not count as
+  a change. A claim without `value_since` counts from `ingested_at`. A person's claim still
+  beats an agent's. An admin can remove an agent's claim
+  (`DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>`, in the Claim
+  Explorer as **Remove**), and every `manual_revert` audit event records `removed_source`.
 - **Who decides, in detail (R13).** A holder of `approvals:decide`, or the agent's creator
   while holding `agents:run`: a token of the creator minted without it cannot decide. An
   agent principal never decides, and an empty email never matches a creator.
@@ -1158,12 +1170,3 @@ Choices made in this document that the owner has not explicitly seen:
   `integration-tests-sharing-a-db-must-run-serially.md` — constraints applied above.
 - `ClaudePlans/01-auth-and-authorization.md`, `02-audit-and-observability.md` — the RBAC
   and telemetry work this design deliberately does not absorb.
-- **Owner decisions of 2026-12-30.** An agent's claim stands over connector data that has not
-  changed since the agent's edit and is set aside once a connector's value changed after it.
-  A connector's claim records `value_since`, when that source started asserting its current
-  value; core-writer's merge sets it and keeps it while the value is unchanged, and a claim
-  without it counts from `ingested_at`. Under every strategy but MERGE_SET only the current
-  agent claims are candidates; under MERGE_SET a current agent claim joins the union with the
-  connector claims. A person's claim still beats an agent's. An admin can remove an agent's
-  claim (`DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>`, in the Claim
-  Explorer as **Remove**), and every `manual_revert` audit event records `removed_source`.
