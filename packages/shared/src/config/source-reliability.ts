@@ -10,7 +10,7 @@
 // re-import repo metadata from GitHub, so they share/derive the 'scm' lineage for
 // those fields. v1 is source-level; per-property overrides are a v2 follow-up.
 
-import type { PropertyClaim } from '../types/claims.js';
+import type { PropertyClaim, ResolutionStrategy } from '../types/claims.js';
 
 export interface SourceReliabilityEntry {
   /** Calibrated base trust for a fresh claim from this source, 0..1. */
@@ -103,23 +103,53 @@ export function isDerivedFrom(candidate: string, winner: string): boolean {
   return independenceGroup(candidate) === independenceGroup(winner);
 }
 
+/** True for connector data: any source that is not a person's (`manual:`, `verified:`) or an agent's. */
+export function isConnectorSource(source: string): boolean {
+  const key = sourceKey(source);
+  return key !== 'manual' && key !== 'verified' && key !== 'agent';
+}
+
 /**
- * The claims a resolution strategy may pick from for one property. A person's claim
- * (`manual:` or `verified:`) always wins over an agent's, whatever the property's
- * strategy and however old the person's claim, so when one is present the property's
- * `agent:` claims are left out. Without a person's claim the list is returned as is, and
- * agent claims compete with connector claims under the strategy.
+ * The claims a resolution strategy may pick from for one property.
+ *
+ * - A person's claim (`manual:` or `verified:`) always wins over an agent's, whatever the
+ *   strategy and however old the person's claim: when one is present, the property's
+ *   `agent:` claims are left out.
+ * - Otherwise an agent's edit stands over connector data that has not changed since the
+ *   edit, and loses to connector data whose value changed after it. A connector claim
+ *   changed at `value_since` (when it started asserting its current value), or at
+ *   `ingested_at` when it has none; a re-write of the same value does not count as a
+ *   change. An agent claim is current when no connector claim changed after its
+ *   `ingested_at` (a change at the same instant is not later).
+ * - When at least one agent claim is current, only the current agent claims are
+ *   candidates; when none is, the agent claims are left out and the connector claims
+ *   compete under the strategy. Without any agent claim the list is returned as is.
+ * - Under MERGE_SET the property's value is a union, so current agent claims join the
+ *   connector claims in it instead of replacing them (as a person's claim would); agent
+ *   claims older than a connector's change still drop out.
  *
  * Shared by core-writer's `resolveClaims` and api-server's `pickByStrategy`, so the
  * writer and the read path always pick the same winner.
  */
-export function resolutionCandidates(claims: PropertyClaim[]): PropertyClaim[] {
-  const hasPersonClaim = claims.some((c) => {
-    const key = sourceKey(c.source);
-    return key === 'manual' || key === 'verified';
-  });
-  if (!hasPersonClaim) return claims;
-  return claims.filter((c) => sourceKey(c.source) !== 'agent');
+export function resolutionCandidates(
+  claims: PropertyClaim[],
+  strategy?: ResolutionStrategy,
+): PropertyClaim[] {
+  if (!claims.some((c) => sourceKey(c.source) === 'agent')) return claims;
+  const nonAgent = claims.filter((c) => sourceKey(c.source) !== 'agent');
+  if (nonAgent.some((c) => !isConnectorSource(c.source))) return nonAgent;
+
+  let latestChange = Number.NEGATIVE_INFINITY;
+  for (const c of nonAgent) {
+    latestChange = Math.max(latestChange, Date.parse(c.value_since ?? c.ingested_at));
+  }
+  const isCurrent = (c: PropertyClaim) => latestChange <= Date.parse(c.ingested_at);
+  const current = claims.filter((c) => sourceKey(c.source) === 'agent' && isCurrent(c));
+  if (current.length === 0) return nonAgent;
+  if (strategy === 'MERGE_SET') {
+    return claims.filter((c) => sourceKey(c.source) !== 'agent' || isCurrent(c));
+  }
+  return current;
 }
 
 /**

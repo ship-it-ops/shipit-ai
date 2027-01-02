@@ -1025,6 +1025,24 @@ export async function revertManualClaim(
   return (await res.json()) as ManualClaimResult;
 }
 
+/**
+ * Remove an agent's claim on a property (admin only; the server answers 403
+ * FORBIDDEN otherwise). Sends `?agent=<agentId>`. The 204 for "nothing to
+ * remove" counts as done. Throws `ManualClaimError` on any other failure.
+ */
+export async function removeAgentClaim(
+  entityId: string,
+  propertyKey: string,
+  agentId: string,
+): Promise<void> {
+  const res = await fetchApi(
+    `${API_URL}/api/claims/${encodeURIComponent(entityId)}/${encodeURIComponent(propertyKey)}/manual?agent=${encodeURIComponent(agentId)}`,
+    { method: 'DELETE' },
+  );
+  if (res.status === 204) return;
+  if (!res.ok) throw await manualClaimError(res);
+}
+
 // -- Manual relation write path (relations v1b) ------------------------------
 // Author/delete a `manual:<actor>` relationship edge. Mirrors the v1a manual-
 // claim client: same gate ladder (requireAuth → requireCapability('graph:write')

@@ -123,6 +123,7 @@ export {
   isDerivedFrom,
   pickManualOverride,
   resolutionCandidates,
+  isConnectorSource,
 } from './config/source-reliability.js';
 export type { SourceReliabilityEntry } from './config/source-reliability.js';
 

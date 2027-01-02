@@ -13,10 +13,11 @@ export function resolveClaims(
   now?: Date,
 ): ClaimResolutionResult | null {
   if (claims.length === 0) return null;
-  // A person's claim always wins over an agent's: the strategy picks among the
-  // candidates the shared rule leaves (the api-server read path applies the same
-  // rule). Every claim stays in `all_claims`.
-  const result = resolveCandidates(resolutionCandidates(claims), strategy, decayRate, now);
+  // A person's claim beats an agent's, and an agent's edit stands until the connector's
+  // value changes: the strategy picks among the candidates the shared rule leaves (the
+  // api-server read path applies the same rule). Every claim stays in `all_claims`.
+  const candidates = resolutionCandidates(claims, strategy);
+  const result = resolveCandidates(candidates, strategy, decayRate, now);
   return { ...result, all_claims: claims };
 }
 

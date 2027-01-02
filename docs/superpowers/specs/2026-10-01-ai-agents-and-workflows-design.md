@@ -436,7 +436,8 @@ run, requires status `running`, and builds a principal
 Claims written by an agent principal use source `agent:<agentId>` instead of
 `manual:<actor>`. `agent` joins `SOURCE_PRIORITY_ORDER` directly after `manual` with its
 own reliability entry, so a person's manual or verified claim always wins over an agent's,
-and an agent's wins over connectors. The two services take the source prefix from the
+and an agent's wins over connector data that has not changed since the agent's edit and
+loses to connector data that changed after it. The two services take the source prefix from the
 principal's provider. The Claim Explorer labels the source as an agent.
 
 ### GitHub — service `github`
@@ -1065,8 +1066,9 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **The agent principal (D8).** `agent:<agentId>`, capabilities `graph:read` and
   `graph:write`; manual writes are limited to 20 a minute per agent.
 - **The agent claim source (D9).** `agent:<agentId>`, reliability 0.9, ranked right after
-  `manual`. It always loses to `verified` and `manual` (R12) and beats connectors under
-  manual-override-first and authoritative-order resolution.
+  `manual`. It always loses to `verified` and `manual` (R12). It stands over connector data
+  that has not changed since the agent's edit and yields to connector data that changed
+  after it (owner decisions of 2026-12-30).
 - **An agent edits only its own (D10).** It reverts its own claims and removes only the
   relations it added.
 - **Audit (D11).** An agent's edit event has the agent as actor and the run's id.
@@ -1085,19 +1087,31 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
   call in that step runs. Once every approval in the step is decided, approved calls run
   and denied or expired ones return their error, in call order. The pseudocode above ran
   allowed calls first.
-- **Removing an agent's claim (R9).** A person cannot remove an agent's claim in 3a, only
-  outrank it with a manual claim. The Claim Explorer offers no revert on an agent's claim.
+- **Removing an agent's claim (R9).** In 3a a person could only outrank an agent's claim
+  with a manual claim. Admins can now remove it (owner decisions of 2026-12-30).
 - **Agent claims and review (R10).** They are stored at the agent source's reliability
   (0.9) and take no part in the verification review queue, either as the override checked
   or as a contradicting claim.
 - **A person's claim over an agent's (R12).** When a property has a person's claim
   (`manual:` or `verified:`), its agent claims are left out before the resolution strategy
   runs, so the person's value wins under every strategy, however old their claim. Without
-  a person's claim, agent claims compete with connector claims under the property's
-  strategy: under latest-timestamp or highest-confidence a fresher or stronger connector
-  claim can win. People against connectors is unchanged.
+  a person's claim, an agent's claim stands over connector data that has not changed since
+  the agent's edit, and yields once a connector's value changed after it: under every
+  strategy but MERGE_SET the current agent claims are the only candidates, under MERGE_SET
+  they join the union with the connector claims, and an agent claim older than a
+  connector's change drops out. People against connectors is unchanged.
   The rule lives in `@shipit-ai/shared` (`resolutionCandidates`), used by both the writer
   and the API's read path.
+- **Owner decisions of 2026-12-30.** An agent's claim yields to connector data whose value
+  changed after the agent's edit, as R12 above states. A connector's claim records
+  `value_since`, when its current value was first seen. core-writer's merge sets it and
+  keeps it while the value is unchanged; a claim new to the node takes the time its value
+  was first seen in the property's other connector claims, so a value already known from
+  another connector claim of the property (another cluster or org, say) does not count as
+  a change. A claim without `value_since` counts from `ingested_at`. A person's claim still
+  beats an agent's. An admin can remove an agent's claim
+  (`DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>`, in the Claim
+  Explorer as **Remove**), and every `manual_revert` audit event records `removed_source`.
 - **Who decides, in detail (R13).** A holder of `approvals:decide`, or the agent's creator
   while holding `agents:run`: a token of the creator minted without it cannot decide. An
   agent principal never decides, and an empty email never matches a creator.

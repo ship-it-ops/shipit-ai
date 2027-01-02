@@ -66,10 +66,17 @@ export function editorOf(request: FastifyRequest): {
   };
 }
 
+/** A query parameter's value, trimmed; null when the parameter was given more than once. */
+function singleQueryValue(value: string | string[] | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' ? value.trim() : null;
+}
+
 // Per-route rate limits on top of the global limiter (server.ts). CodeQL's
 // js/missing-rate-limiting heuristic flags authorization handlers that lack a
 // route-local limiter; these also write/read the graph and shouldn't be
 // hammerable. Mutating routes get a tighter bound than reads.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WRITE_RATE_LIMIT = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 const READ_RATE_LIMIT = { rateLimit: { max: 120, timeWindow: '1 minute' } };
 
@@ -293,11 +300,12 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
   );
 
   // Remove the caller's own `manual:<actor>` claim (admins may target another
-  // actor via ?actor=). Falls back to the next-ranked claim. Idempotent:
-  // nothing to remove → 204.
+  // actor via ?actor=, or an agent's claim via ?agent=). Falls back to the
+  // next-ranked claim. Idempotent: nothing to remove → 204.
   server.delete<{
     Params: { entityId: string; propertyKey: string };
-    Querystring: { actor?: string };
+    // A parameter given more than once arrives as an array.
+    Querystring: { actor?: string | string[]; agent?: string | string[] };
   }>(
     '/:entityId/:propertyKey/manual',
     { config: MANUAL_WRITE_RATE_LIMIT, onRequest: addressLimit, preHandler: manualWriteGate() },
@@ -310,16 +318,50 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
       // `?actor=` lets an admin revert another user's manual claim. A
       // non-admin supplying it is an authorization escalation attempt → 403,
       // never silently honored. Absent/empty param = revert the caller's own.
-      const requestedActor = request.query.actor?.trim();
+      const requestedActor = singleQueryValue(request.query.actor);
+      const actorNamed = requestedActor !== undefined && requestedActor !== '';
+      const requestedAgent = singleQueryValue(request.query.agent);
       let targetActor: string | undefined;
+      let targetAgentId: string | undefined;
       const editor = editorOf(request);
-      if (requestedActor) {
-        if (editor.ownEdgesOnly || request.ctx.user.role !== 'admin') {
+      const isAdminPerson = !editor.ownEdgesOnly && request.ctx.user.role === 'admin';
+      // `?agent=` lets an admin remove an agent's claim. Same rule as `?actor=`:
+      // only a person with the admin role, never an agent principal. A request
+      // that names `agent` removes that agent's claim or is refused; even when
+      // empty, it never falls back to the caller's own claim.
+      if (requestedAgent !== undefined) {
+        if (!isAdminPerson) {
+          return reply.status(403).send({
+            error: { code: 'FORBIDDEN', message: 'Only admins may remove an agent’s claim.' },
+          });
+        }
+        if (requestedAgent === null || !UUID.test(requestedAgent)) {
+          return reply.status(400).send({
+            error: { code: 'VALIDATION_ERROR', message: 'agent must be one agent id (a UUID).' },
+          });
+        }
+        if (actorNamed) {
+          return reply.status(400).send({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Give either actor or agent, not both.',
+            },
+          });
+        }
+        targetAgentId = requestedAgent;
+      }
+      if (actorNamed) {
+        if (!isAdminPerson) {
           return reply.status(403).send({
             error: {
               code: 'FORBIDDEN',
               message: 'Only admins may revert another user’s manual claim.',
             },
+          });
+        }
+        if (requestedActor === null) {
+          return reply.status(400).send({
+            error: { code: 'VALIDATION_ERROR', message: 'Give actor once.' },
           });
         }
         targetActor = requestedActor;
@@ -333,6 +375,7 @@ const claimsRoutes: FastifyPluginAsync = async (server) => {
           source: editor.source,
           runId: editor.runId,
           targetActor,
+          targetAgentId,
         });
       } catch (e) {
         if (e instanceof ManualEditNotFoundError && e.code === 'NO_MANUAL_CLAIM') {

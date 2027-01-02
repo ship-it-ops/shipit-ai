@@ -401,6 +401,58 @@ describe('ManualEditService', () => {
     expect(storedClaims().some((c) => c.source === 'manual:bob@x')).toBe(false);
   });
 
+  it('removes an agent’s claim for an admin and records what it removed', async () => {
+    const AGENT_ID = '3f2b8c1e-5a4d-4e6f-9a1b-2c3d4e5f6a7b';
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'person',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'agent',
+      actor: `agent:${AGENT_ID}`,
+      source: `agent:${AGENT_ID}`,
+    });
+    const res = await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'admin@x',
+      source: 'manual:admin@x',
+      targetAgentId: AGENT_ID,
+    });
+    expect(storedClaims().some((c) => c.source === `agent:${AGENT_ID}`)).toBe(false);
+    // The person's claim stays and still wins.
+    expect(storedClaims().some((c) => c.source === 'manual:alice@x')).toBe(true);
+    expect(res.property.effective_value).toBe('person');
+    const ev = fake.events.find((e) => e.kind === 'manual_revert')!;
+    expect(ev.actor).toBe('admin@x');
+    expect(ev.removedSource).toBe(`agent:${AGENT_ID}`);
+  });
+
+  it('records the removed source on every revert', async () => {
+    fake.seed(ID, 'Repository', [claim({})]);
+    await service.setManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      value: 'mine',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    await service.revertManualClaim({
+      entityId: ID,
+      propertyKey: 'name',
+      actor: 'alice@x',
+      source: 'manual:alice@x',
+    });
+    const ev = fake.events.find((e) => e.kind === 'manual_revert')!;
+    expect(ev.removedSource).toBe('manual:alice@x');
+  });
+
   it('revert with no matching manual claim throws ManualEditNotFoundError (idempotent 204)', async () => {
     fake.seed(ID, 'Repository', [claim({})]);
     await expect(
@@ -523,5 +575,97 @@ describe('pickByStrategy: a person’s claim and an agent’s claim', () => {
       ingested_at: agentAt.toISOString(),
     });
     expect(pickByStrategy([connector, agent], 'HIGHEST_CONFIDENCE', now).effective).toBe('agent');
+  });
+});
+
+describe('pickByStrategy: an agent’s edit and connector data', () => {
+  const now = new Date('2026-06-21T00:00:00Z');
+  const agentAt = '2026-06-10T00:00:00.000Z';
+  const strategies = [
+    'LATEST_TIMESTAMP',
+    'HIGHEST_CONFIDENCE',
+    'MANUAL_OVERRIDE_FIRST',
+    'AUTHORITATIVE_ORDER',
+  ] as const;
+
+  for (const strategy of strategies) {
+    it(`${strategy}: an agent’s edit wins over older connector data`, () => {
+      const connector = claim({
+        value: 'connector',
+        source: 'github',
+        confidence: 0.95,
+        ingested_at: '2026-06-01T00:00:00.000Z',
+      });
+      const agent = claim({
+        value: 'agent',
+        source: 'agent:a1',
+        confidence: getSourceReliability('agent').reliability,
+        ingested_at: agentAt,
+      });
+      expect(pickByStrategy([connector, agent], strategy, now).effective).toBe('agent');
+    });
+
+    it(`${strategy}: newer connector data wins over an agent’s edit`, () => {
+      const connector = claim({
+        value: 'connector',
+        source: 'github',
+        confidence: 0.85,
+        ingested_at: '2026-06-20T00:00:00.000Z',
+        value_since: '2026-06-15T00:00:00.000Z',
+      });
+      const agent = claim({
+        value: 'agent',
+        source: 'agent:a1',
+        confidence: getSourceReliability('agent').reliability,
+        ingested_at: agentAt,
+      });
+      expect(pickByStrategy([connector, agent], strategy, now).effective).toBe('connector');
+    });
+  }
+});
+
+describe('pickByStrategy: an agent’s edit under LATEST_TIMESTAMP and MERGE_SET', () => {
+  const now = new Date('2026-06-21T00:00:00Z');
+  const agentAt = '2026-06-10T00:00:00.000Z';
+  const agentClaim = () =>
+    claim({
+      value: 'agent',
+      source: 'agent:a1',
+      confidence: getSourceReliability('agent').reliability,
+      ingested_at: agentAt,
+    });
+
+  it('LATEST_TIMESTAMP: a connector value re-written after the edit but unchanged loses to the agent', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-01T00:00:00.000Z',
+    });
+    expect(pickByStrategy([connector, agentClaim()], 'LATEST_TIMESTAMP', now).effective).toBe(
+      'agent',
+    );
+  });
+
+  it('MERGE_SET: a current agent claim joins the connector values', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-01T00:00:00.000Z',
+    });
+    const res = pickByStrategy([connector, agentClaim()], 'MERGE_SET', now);
+    expect([...(res.effective as string[])].sort()).toEqual(['agent', 'connector']);
+  });
+
+  it('MERGE_SET: an agent claim older than the connector’s change drops out', () => {
+    const connector = claim({
+      value: 'connector',
+      source: 'github',
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-15T00:00:00.000Z',
+    });
+    expect(pickByStrategy([connector, agentClaim()], 'MERGE_SET', now).effective).toEqual([
+      'connector',
+    ]);
   });
 });
