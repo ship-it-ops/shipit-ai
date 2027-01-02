@@ -28,11 +28,23 @@ export function pickByStrategy(
   now: Date,
 ): { winner: PropertyClaim | null; effective: unknown } {
   if (allClaims.length === 0) return { winner: null, effective: null };
-  // A person's claim beats an agent's, and an agent's edit stands until the connector's
+  // A person's claim beats an agent's, and an edit stands until the winning connector's
   // value changes: the strategy picks among the candidates the shared rule leaves, as
   // core-writer's resolveClaims does.
-  const claims = resolutionCandidates(allClaims, strategy);
+  const claims = resolutionCandidates(
+    allClaims,
+    strategy,
+    (connectors) => pickCandidate(connectors, strategy, now).winner,
+  );
+  return pickCandidate(claims, strategy, now);
+}
 
+/** Applies the strategy alone to a non-empty list of claims. */
+function pickCandidate(
+  claims: PropertyClaim[],
+  strategy: ResolutionStrategy,
+  now: Date,
+): { winner: PropertyClaim; effective: unknown } {
   if (strategy === 'MANUAL_OVERRIDE_FIRST') {
     // Human attestation wins: `verified:<user>` outranks `manual:<user>`.
     // Shared with core-writer's resolveManualOverrideFirst via pickManualOverride,
@@ -40,7 +52,7 @@ export function pickByStrategy(
     // (freshest ingested_at, then source) — array order is not stable.
     const override = pickManualOverride(claims);
     if (override) return { winner: override, effective: override.value };
-    return pickByStrategy(claims, 'HIGHEST_CONFIDENCE', now);
+    return pickCandidate(claims, 'HIGHEST_CONFIDENCE', now);
   }
 
   if (strategy === 'HIGHEST_CONFIDENCE') {
@@ -80,7 +92,7 @@ export function pickByStrategy(
   }
 
   // Unknown strategy — fall back to highest confidence.
-  return pickByStrategy(claims, 'HIGHEST_CONFIDENCE', now);
+  return pickCandidate(claims, 'HIGHEST_CONFIDENCE', now);
 }
 
 /**

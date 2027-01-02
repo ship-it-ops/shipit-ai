@@ -331,4 +331,94 @@ describe('resolveClaims', () => {
       ]);
     });
   });
+
+  describe('only a change in the winning connector’s value counts against an edit', () => {
+    const now = new Date('2026-06-21T00:00:00Z');
+    const editAt = '2026-06-10T00:00:00.000Z';
+    // `winner` beats `loser` under every strategy in the table.
+    const winner = makeClaim({
+      value: 'winner',
+      source: 'backstage',
+      confidence: 0.95,
+      ingested_at: '2026-06-20T00:00:00.000Z',
+      value_since: '2026-06-01T00:00:00.000Z',
+    });
+    const loser = makeClaim({
+      value: 'loser',
+      source: 'kubernetes',
+      confidence: 0.7,
+      ingested_at: '2026-06-18T00:00:00.000Z',
+      value_since: '2026-06-01T00:00:00.000Z',
+    });
+    const changed = { value_since: '2026-06-15T00:00:00.000Z' };
+    const agent = makeClaim({ value: 'agent', source: 'agent:a1', ingested_at: editAt });
+    const person = makeClaim({
+      value: 'person',
+      source: 'manual:alice@co.com',
+      confidence: 0.95,
+      ingested_at: editAt,
+    });
+
+    for (const strategy of [
+      'LATEST_TIMESTAMP',
+      'HIGHEST_CONFIDENCE',
+      'MANUAL_OVERRIDE_FIRST',
+      'AUTHORITATIVE_ORDER',
+    ] as const) {
+      it(`${strategy}: an agent’s edit stands when another connector’s value changes`, () => {
+        const claims = [winner, { ...loser, ...changed }, agent];
+        expect(resolveClaims(claims, strategy, 0.01, now)!.effective_value).toBe('agent');
+        expect(resolveClaims([...claims].reverse(), strategy, 0.01, now)!.effective_value).toBe(
+          'agent',
+        );
+      });
+
+      it(`${strategy}: an agent’s edit yields when the winning connector’s value changes`, () => {
+        const claims = [loser, { ...winner, ...changed }, agent];
+        expect(resolveClaims(claims, strategy, 0.01, now)!.effective_value).toBe('winner');
+      });
+    }
+
+    it('MERGE_SET: any connector’s change counts, since every connector is in the set', () => {
+      const claims = [winner, { ...loser, ...changed }, agent];
+      const value = resolveClaims(claims, 'MERGE_SET', 0.01, now)!.effective_value as string[];
+      expect([...value].sort()).toEqual(['loser', 'winner']);
+    });
+
+    it('LATEST_TIMESTAMP: a person’s edit stands over connector values only re-stamped after it', () => {
+      expect(resolveClaims([winner, person], 'LATEST_TIMESTAMP', 0.01, now)!.effective_value).toBe(
+        'person',
+      );
+      expect(
+        resolveClaims(
+          [winner, { ...loser, ...changed }, person, agent],
+          'LATEST_TIMESTAMP',
+          0.01,
+          now,
+        )!.effective_value,
+      ).toBe('person');
+    });
+
+    it('LATEST_TIMESTAMP: a person’s edit still loses to a connector value that changed after it', () => {
+      expect(
+        resolveClaims([{ ...winner, ...changed }, person, agent], 'LATEST_TIMESTAMP', 0.01, now)!
+          .effective_value,
+      ).toBe('winner');
+    });
+
+    it('LATEST_TIMESTAMP: the newest of several people’s claims wins', () => {
+      const older = { ...person, source: 'manual:bob@co.com', value: 'older' };
+      older.ingested_at = '2026-06-05T00:00:00.000Z';
+      expect(
+        resolveClaims([older, winner, person], 'LATEST_TIMESTAMP', 0.01, now)!.effective_value,
+      ).toBe('person');
+    });
+
+    it('LATEST_TIMESTAMP: between connectors the last one ingested still wins', () => {
+      expect(
+        resolveClaims([{ ...loser, ...changed }, winner], 'LATEST_TIMESTAMP', 0.01, now)!
+          .effective_value,
+      ).toBe('winner');
+    });
+  });
 });

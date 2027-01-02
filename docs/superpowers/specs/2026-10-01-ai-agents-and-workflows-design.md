@@ -1095,11 +1095,10 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
 - **A person's claim over an agent's (R12).** When a property has a person's claim
   (`manual:` or `verified:`), its agent claims are left out before the resolution strategy
   runs, so the person's value wins under every strategy, however old their claim. Without
-  a person's claim, an agent's claim stands over connector data that has not changed since
-  the agent's edit, and yields once a connector's value changed after it: under every
-  strategy but MERGE_SET the current agent claims are the only candidates, under MERGE_SET
-  they join the union with the connector claims, and an agent claim older than a
-  connector's change drops out. People against connectors is unchanged.
+  a person's claim, an agent's claim stands until the winning connector's value changes:
+  the value the strategy picks among the connector claims alone. Under every strategy but
+  MERGE_SET the current agent claims are the only candidates. Under MERGE_SET they join the
+  union with the connector claims, and a change in any connector claim counts.
   The rule lives in `@shipit-ai/shared` (`resolutionCandidates`), used by both the writer
   and the API's read path.
 - **Owner decisions of 2026-12-30.** An agent's claim yields to connector data whose value
@@ -1112,6 +1111,11 @@ Milestone 3 is split in three; 3a is approvals and the graph write tools.
   beats an agent's. An admin can remove an agent's claim
   (`DELETE /api/claims/:entityId/:propertyKey/manual?agent=<agentId>`, in the Claim
   Explorer as **Remove**), and every `manual_revert` audit event records `removed_source`.
+- **Owner decisions of 2027-01-02.** A change in a connector that does not win the property
+  leaves an agent's edit standing, as R12 above states. Under LATEST_TIMESTAMP a person's
+  claim stands until the winning connector's value changes after it; a connector re-writing
+  the same value no longer beats it. People against connectors under the other strategies,
+  and connectors against each other, are unchanged.
 - **Who decides, in detail (R13).** A holder of `approvals:decide`, or the agent's creator
   while holding `agents:run`: a token of the creator minted without it cannot decide. An
   agent principal never decides, and an empty email never matches a creator.
