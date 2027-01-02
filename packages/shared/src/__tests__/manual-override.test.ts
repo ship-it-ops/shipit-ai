@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { PropertyClaim } from '../index.js';
+import type { PropertyClaim, ResolutionStrategy } from '../index.js';
 import {
   pickManualOverride,
   resolutionCandidates,
@@ -19,6 +19,14 @@ function claim(over: Partial<PropertyClaim>): PropertyClaim {
     ...over,
   };
 }
+
+/** The rule with a resolver whose connector winner is the most confident claim. */
+const candidates = (claims: PropertyClaim[], strategy: ResolutionStrategy = 'HIGHEST_CONFIDENCE') =>
+  resolutionCandidates(
+    claims,
+    strategy,
+    (connectors) => [...connectors].sort((a, b) => b.confidence - a.confidence)[0],
+  );
 
 describe('pickManualOverride (shared deterministic resolver)', () => {
   it('returns null when no verified/manual claim exists', () => {
@@ -99,16 +107,16 @@ describe('resolutionCandidates (a person’s claim always wins over an agent’s
 
   it('drops agent claims when a manual claim is present', () => {
     const manual = claim({ source: 'manual:alice@x', value: 'M' });
-    expect(resolutionCandidates([agent, manual, github])).toEqual([manual, github]);
+    expect(candidates([agent, manual, github])).toEqual([manual, github]);
   });
 
   it('drops agent claims when a verified claim is present', () => {
     const verified = claim({ source: 'verified:bob@x', value: 'V' });
-    expect(resolutionCandidates([verified, agent])).toEqual([verified]);
+    expect(candidates([verified, agent])).toEqual([verified]);
   });
 
   it('keeps a current agent claim when no person has a claim on the property', () => {
-    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+    expect(candidates([github, agent])).toEqual([agent]);
   });
 });
 
@@ -117,7 +125,7 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
 
   it('lets an agent’s edit stand over older connector data', () => {
     const github = claim({ value: 'G', ingested_at: '2026-06-01T00:00:00.000Z', confidence: 0.95 });
-    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+    expect(candidates([github, agent])).toEqual([agent]);
   });
 
   it('lets an agent’s edit stand over a connector value re-written after it but unchanged', () => {
@@ -126,7 +134,7 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
       ingested_at: '2026-06-20T00:00:00.000Z',
       value_since: '2026-06-01T00:00:00.000Z',
     });
-    expect(resolutionCandidates([github, agent])).toEqual([agent]);
+    expect(candidates([github, agent])).toEqual([agent]);
   });
 
   it('lets connector data that changed after an agent’s edit win', () => {
@@ -135,14 +143,14 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
       ingested_at: '2026-06-20T00:00:00.000Z',
       value_since: '2026-06-15T00:00:00.000Z',
     });
-    expect(resolutionCandidates([github, agent])).toEqual([github]);
+    expect(candidates([github, agent])).toEqual([github]);
   });
 
   it('counts a connector claim without value_since from when it was ingested', () => {
     const later = claim({ value: 'G', ingested_at: '2026-06-11T00:00:00.000Z' });
-    expect(resolutionCandidates([later, agent])).toEqual([later]);
+    expect(candidates([later, agent])).toEqual([later]);
     const equal = claim({ value: 'G', ingested_at: agent.ingested_at });
-    expect(resolutionCandidates([equal, agent])).toEqual([agent]);
+    expect(candidates([equal, agent])).toEqual([agent]);
   });
 
   it('sets aside only the agent claims older than the connector’s change', () => {
@@ -156,7 +164,7 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
       ingested_at: '2026-06-12T00:00:00.000Z',
       value_since: '2026-06-07T00:00:00.000Z',
     });
-    expect(resolutionCandidates([older, github, agent])).toEqual([agent]);
+    expect(candidates([older, github, agent])).toEqual([agent]);
   });
 
   it('drops agent claims when a person’s claim exists, whatever the connector data’s age', () => {
@@ -166,18 +174,18 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
       ingested_at: '2026-01-01T00:00:00.000Z',
     });
     const github = claim({ value: 'G', ingested_at: '2026-07-01T00:00:00.000Z' });
-    expect(resolutionCandidates([agent, manual, github])).toEqual([manual, github]);
+    expect(candidates([agent, manual, github])).toEqual([manual, github]);
   });
 
   it('resolves as before when no agent claim exists', () => {
     const github = claim({ value: 'G' });
     const k8s = claim({ source: 'kubernetes', value: 'K' });
-    expect(resolutionCandidates([github, k8s])).toEqual([github, k8s]);
+    expect(candidates([github, k8s])).toEqual([github, k8s]);
   });
 
   it('lets a current agent claim join a merged set, not replace it', () => {
     const github = claim({ value: 'G', ingested_at: '2026-06-01T00:00:00.000Z' });
-    expect(resolutionCandidates([github, agent], 'MERGE_SET')).toEqual([github, agent]);
+    expect(candidates([github, agent], 'MERGE_SET')).toEqual([github, agent]);
   });
 
   it('drops an older agent claim from a merged set once the connector’s set changes', () => {
@@ -186,6 +194,6 @@ describe('resolutionCandidates (an agent’s edit stands until the connector’s
       ingested_at: '2026-06-20T00:00:00.000Z',
       value_since: '2026-06-15T00:00:00.000Z',
     });
-    expect(resolutionCandidates([github, agent], 'MERGE_SET')).toEqual([github]);
+    expect(candidates([github, agent], 'MERGE_SET')).toEqual([github]);
   });
 });
