@@ -30,7 +30,7 @@
 
 ## Decisions
 
-- [agent-claims-yield-to-changed-connector-data](decisions/agent-claims-yield-to-changed-connector-data.md) — Agent edits stand until the connector's value changes (value_since), then the connector wins; a person's claim always wins; admins can remove agent claims
+- [agent-claims-yield-to-changed-connector-data](decisions/agent-claims-yield-to-changed-connector-data.md) — Agent edits, and people's under LATEST_TIMESTAMP, stand until the winning connector's value changes (value_since), then the connector wins; a person's claim always beats an agent's; admins can remove agent claims
 - [agent-context-initialized](decisions/agent-context-initialized.md) — docs/agent/ scaffolded during MCP Access Stage 1
 - [agent-platform-v1-foundations](decisions/agent-platform-v1-foundations.md) — Agent platform v1 foundations: Postgres (infra-applied schema), own runtime, Vertex AI, all-in first release
 - [api-server-config-persistence-strategy](decisions/api-server-config-persistence-strategy.md) — api-server runtime config persistence: ephemeral emptyDir for v1, Postgres store next
